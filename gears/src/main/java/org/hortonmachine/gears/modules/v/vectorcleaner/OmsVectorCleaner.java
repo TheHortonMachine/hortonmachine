@@ -37,6 +37,7 @@ import java.util.List;
 import org.geotools.api.feature.simple.SimpleFeature;
 import org.geotools.api.feature.simple.SimpleFeatureType;
 import org.geotools.api.referencing.crs.CoordinateReferenceSystem;
+import org.geotools.api.referencing.crs.GeographicCRS;
 import org.geotools.data.simple.SimpleFeatureCollection;
 import org.geotools.feature.DefaultFeatureCollection;
 import org.geotools.feature.simple.SimpleFeatureBuilder;
@@ -188,9 +189,10 @@ public class OmsVectorCleaner extends HMModel {
             is all inside others.
 
             The overlays round the coordinates of the pieces they create to a grid of the precision, \
-            which makes them robust against the floating point arithmetic. In degrees, as for \
-            EPSG:4326, the precision is taken at the equator. Areas, widths and lengths are in the \
-            units of the coordinate reference system: better use a projected one.
+            which makes them robust against the floating point arithmetic. Areas, widths and lengths \
+            are in the units of the coordinate reference system, which must be a projected one: a \
+            vector in degrees, as EPSG:4326, or without a coordinate reference system is refused \
+            and has to be reprojected first.
 
             The changes vector marks where the cleaning happened, with the outlines of the invalid \
             geometries before they were fixed, of the filled holes, of the cut spikes, of the \
@@ -252,8 +254,18 @@ public class OmsVectorCleaner extends HMModel {
                     "Unknown overlaps handling: " + pOverlaps + ". Use one of none, mark, largest or first.", this);
         }
 
-        int dimension = getDimension(inMap, this);
         CoordinateReferenceSystem crs = inMap.getSchema().getCoordinateReferenceSystem();
+        if (crs == null) {
+            throw new ModelsIllegalargumentException(
+                    "The vector has no coordinate reference system. Areas, widths and lengths are in its units: assign a projected one first.",
+                    this);
+        }
+        if (crs instanceof GeographicCRS) {
+            throw new ModelsIllegalargumentException("The vector is in degrees (" + crs.getName()
+                    + "), in which areas, widths and lengths have no use. Reproject it to a projected coordinate reference system first, as UTM or an equal area one.",
+                    this);
+        }
+        int dimension = getDimension(inMap, this);
         precision = new HMPrecision(ePrecision, crs);
         // mitre joins keep the corners of what is not cleaned sharp
         bufferParameters = new BufferParameters();

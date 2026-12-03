@@ -31,12 +31,15 @@ import java.util.List;
 import java.util.Map;
 
 import org.geotools.api.feature.simple.SimpleFeature;
+import org.geotools.data.crs.ForceCoordinateSystemFeatureResults;
 import org.geotools.data.simple.SimpleFeatureCollection;
 import org.geotools.feature.DefaultFeatureCollection;
 import org.geotools.feature.simple.SimpleFeatureBuilder;
+import org.geotools.feature.simple.SimpleFeatureTypeBuilder;
 import org.hortonmachine.gears.libs.exceptions.ModelsIllegalargumentException;
 import org.hortonmachine.gears.modules.v.vectorcleaner.OmsVectorCleaner;
 import org.hortonmachine.gears.utils.HMTestCase;
+import org.hortonmachine.gears.utils.crs.HMCrsRegistry;
 import org.hortonmachine.gears.utils.features.FeatureUtilities;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.LineString;
@@ -45,6 +48,7 @@ import org.locationtech.jts.geom.MultiPoint;
 import org.locationtech.jts.geom.MultiPolygon;
 import org.locationtech.jts.geom.Point;
 import org.locationtech.jts.geom.Polygon;
+import org.locationtech.jts.io.WKTReader;
 
 /**
  * Test {@link OmsVectorCleaner}.
@@ -383,6 +387,31 @@ public class TestVectorCleaner extends HMTestCase {
             fail("Unknown overlaps handling.");
         } catch (ModelsIllegalargumentException e) {
             assertTrue(e.getMessage().contains("merge"));
+        }
+
+        // in degrees the areas, widths and lengths make no sense
+        SimpleFeatureCollection utm = vector(Point.class, new String[]{"id"}, "POINT (11 46)", 1);
+        cleaner = new OmsVectorCleaner();
+        cleaner.inMap = new ForceCoordinateSystemFeatureResults(utm, HMCrsRegistry.INSTANCE.getCrs("EPSG:4326", true));
+        try {
+            cleaner.process();
+            fail("Geographic crs.");
+        } catch (ModelsIllegalargumentException e) {
+            assertTrue(e.getMessage().contains("degrees"));
+        }
+
+        SimpleFeatureTypeBuilder noCrsType = new SimpleFeatureTypeBuilder();
+        noCrsType.setName("nocrs");
+        noCrsType.add("the_geom", Point.class);
+        DefaultFeatureCollection noCrs = new DefaultFeatureCollection("nocrs", noCrsType.buildFeatureType());
+        noCrs.add(SimpleFeatureBuilder.build(noCrs.getSchema(), new Object[]{new WKTReader().read("POINT (1 1)")}, null));
+        cleaner = new OmsVectorCleaner();
+        cleaner.inMap = noCrs;
+        try {
+            cleaner.process();
+            fail("No crs.");
+        } catch (ModelsIllegalargumentException e) {
+            assertTrue(e.getMessage().contains("no coordinate reference system"));
         }
     }
 

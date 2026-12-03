@@ -12,7 +12,7 @@ Converts a raster to a Cloud Optimized GeoTIFF (COG): tiled, with overviews, dir
 
 | Parameter | Type | Unit | Default | Description |
 |---|---|---|---|---|
-| `inRaster` | raster file |  |  | The raster to convert. |
+| `inRaster` | raster file |  |  | The raster file to convert. |
 | `pResampling` | String |  | `auto` | How the overviews are computed from 2x2 cells: auto (average for floating point data, mode for integer data like codes or classes), average, nearest (upper left cell) or mode (most frequent value). Allowed values: `auto`, `average`, `nearest`, `mode`. |
 | `pCompression` | String |  | `deflate` | The lossless compression: deflate (default) or lzw. Allowed values: `deflate`, `lzw`. |
 | `pDeflateLevel` | int |  | `6` | The deflate level, from 1 (fastest) to 9 (smallest), default is 6. |

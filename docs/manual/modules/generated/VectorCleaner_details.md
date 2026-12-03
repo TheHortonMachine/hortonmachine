@@ -6,6 +6,6 @@ Polygons can also be cleaned. Holes with an area up to the max hole area are fil
 
 The overlaps between polygons, also those made by the cleaning, can then be marked in the changes, or resolved: the overlap is kept by the larger of the two features, or by the one that comes first in the vector, as by priority, and removed from the other, which is cleaned again of the slivers it is left with. A feature can be removed this way, if it is all inside others.
 
-The overlays round the coordinates of the pieces they create to a grid of the precision, which makes them robust against the floating point arithmetic. In degrees, as for EPSG:4326, the precision is taken at the equator. Areas, widths and lengths are in the units of the coordinate reference system: better use a projected one.
+The overlays round the coordinates of the pieces they create to a grid of the precision, which makes them robust against the floating point arithmetic. Areas, widths and lengths are in the units of the coordinate reference system, which must be a projected one: a vector in degrees, as EPSG:4326, or without a coordinate reference system is refused and has to be reprojected first.
 
 The changes vector marks where the cleaning happened, with the outlines of the invalid geometries before they were fixed, of the filled holes, of the cut spikes, of the filled notches and gaps and of the overlaps, each with the id of its feature (of both, for an overlap), the kind of change and its area.

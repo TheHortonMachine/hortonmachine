@@ -180,6 +180,34 @@ public class TestCrs {
     }
 
     @Test
+    public void testHMCrsTransformerFeaturesWithoutCrs() throws Exception {
+        HMCrsRegistry.INSTANCE.init();
+        // features without a crs, as read from a GeoJSON without crs member, in lon/lat
+        SimpleFeatureTypeBuilder builder = new SimpleFeatureTypeBuilder();
+        builder.setName("noCrs");
+        builder.add("the_geom", Point.class);
+        builder.add("id", Integer.class);
+        SimpleFeatureType type = builder.buildFeatureType();
+        SimpleFeatureBuilder featureBuilder = new SimpleFeatureBuilder(type);
+        featureBuilder.addAll(new Object[]{new GeometryFactory().createPoint(new Coordinate(11.0, 46.5)), Integer.valueOf(1)});
+        org.geotools.feature.DefaultFeatureCollection noCrs = new org.geotools.feature.DefaultFeatureCollection("noCrs", type);
+        noCrs.add(featureBuilder.buildFeature("noCrs.1"));
+
+        HMCrsTransformer transformer = new HMCrsTransformer("EPSG:4326", "EPSG:32632", true, true);
+        SimpleFeatureCollection transformed = transformer.transform(noCrs);
+        assertTrue(HMCrsRegistry.crsEquals(HMCrsRegistry.INSTANCE.getCrs("EPSG:32632"),
+                transformed.getSchema().getCoordinateReferenceSystem()));
+        Coordinate expected = transformer.transform(new Coordinate(11.0, 46.5));
+        try (SimpleFeatureIterator iterator = transformed.features()) {
+            SimpleFeature feature = iterator.next();
+            Point point = (Point) feature.getDefaultGeometry();
+            assertEquals(expected.x, point.getX(), TOL_METERS);
+            assertEquals(expected.y, point.getY(), TOL_METERS);
+            assertEquals(Integer.valueOf(1), feature.getAttribute("id"));
+        }
+    }
+
+    @Test
     public void testHMCrsTransformer4326To102700() throws Exception {
         HMCrsRegistry.INSTANCE.init();
 

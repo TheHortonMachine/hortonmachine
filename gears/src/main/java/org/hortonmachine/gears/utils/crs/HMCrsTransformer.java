@@ -29,6 +29,7 @@ import org.geotools.api.referencing.operation.TransformException;
 import org.geotools.coverage.grid.GridCoverage2D;
 import org.geotools.coverage.grid.GridGeometry2D;
 import org.geotools.coverage.processing.Operations;
+import org.geotools.data.crs.ForceCoordinateSystemFeatureResults;
 import org.geotools.data.simple.SimpleFeatureCollection;
 import org.geotools.data.simple.SimpleFeatureIterator;
 import org.geotools.geometry.jts.JTS;
@@ -210,12 +211,16 @@ public class HMCrsTransformer {
 	 * Reproject a feature collection on the fly, with the transform of this transformer, lenient
 	 * or not. The result can be read by more threads at the same time.
 	 *
-	 * @param featureCollection the features.
+	 * @param featureCollection the features. If they have no CRS, they are taken to be in the source
+	 *        CRS of this transformer.
 	 * @return the reprojected features, read again from the given ones at each use.
 	 * @throws Exception
 	 */
 	public SimpleFeatureCollection transform(SimpleFeatureCollection featureCollection) throws Exception {
 		init();
+		if (featureCollection.getSchema().getCoordinateReferenceSystem() == null) {
+			featureCollection = new ForceCoordinateSystemFeatureResults(featureCollection, fromCrs);
+		}
 		// the plain reprojecting collection finds a lenient transform by itself: use this one
 		return new ConcurrentReprojectingFeatureCollection(featureCollection, toCrs, mathTransform);
 	}

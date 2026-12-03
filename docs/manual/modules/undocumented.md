@@ -2,7 +2,7 @@
 
 # Undocumented modules
 
-42 of the 199 toolbox modules have no manual page yet.
+43 of the 200 toolbox modules have no manual page yet.
 
 ## Copernicus (5)
 
@@ -85,10 +85,11 @@
 |---|---|---|
 | NetcdfTemporalAggregator | certified | Aggregates the timesteps of a NetCDF grid into a single raster: their mean, sum, minimum or maximum, cell by cell. |
 
-## Raster Processing (1)
+## Raster Processing (2)
 
 | Module | Status | Description |
 |---|---|---|
+| RasterBandExtractor | experimental | Extracts the bands of a multiband raster into single band GeoTIFFs. |
 | RasterCrsAssigner | experimental | Assigns a coordinate reference system to a raster with a missing or wrong one, without changing its cells: written inside GeoTIFFs, as a .prj file next to the other formats. |
 
 ## Statistics (4)

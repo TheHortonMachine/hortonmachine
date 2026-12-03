@@ -48,6 +48,7 @@ import org.geotools.api.filter.expression.Expression;
 import org.geotools.api.filter.expression.Literal;
 import org.geotools.api.filter.spatial.BBOX;
 import org.geotools.api.filter.spatial.BinarySpatialOperator;
+import org.geotools.data.crs.ForceCoordinateSystemFeatureResults;
 import org.geotools.data.simple.SimpleFeatureCollection;
 import org.geotools.feature.FeatureCollection;
 import org.geotools.feature.collection.FilteringSimpleFeatureCollection;
@@ -65,6 +66,7 @@ import org.hortonmachine.gears.libs.exceptions.ModelsIllegalargumentException;
 import org.hortonmachine.gears.libs.modules.HMConstants;
 import org.hortonmachine.gears.libs.modules.HMModel;
 import org.hortonmachine.gears.spatialite.SpatialDbsImportUtils;
+import org.hortonmachine.gears.utils.crs.HMCrsRegistry;
 
 import oms3.annotations.Author;
 import oms3.annotations.Description;
@@ -208,6 +210,10 @@ public class OmsVectorReader extends HMModel {
         	FeatureJSON fjson = new FeatureJSON();
         	try (Reader r = new FileReader(vectorFile)) {
         	    outVector = (SimpleFeatureCollection) fjson.readFeatureCollection(r);
+        	}
+        	if (outVector.getSchema().getCoordinateReferenceSystem() == null) {
+        	    // without a crs member, the coordinates are longitude and latitude in WGS84 (RFC 7946)
+        	    outVector = new ForceCoordinateSystemFeatureResults(outVector, HMCrsRegistry.INSTANCE.getCrs("EPSG:4326", true));
         	}
         } else {
         	Map<String, Object> params = new HashMap<>();
