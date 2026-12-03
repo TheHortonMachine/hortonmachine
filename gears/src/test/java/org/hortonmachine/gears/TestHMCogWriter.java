@@ -97,7 +97,7 @@ public class TestHMCogWriter extends HMTestCase {
         try (HMRaster raster = createRaster(DataBuffer.TYPE_FLOAT)) {
             OmsRasterWriter.writeRaster(inFile.getAbsolutePath(), raster.buildCoverage());
             OmsRasterToCog toCog = new OmsRasterToCog();
-            toCog.inRaster = inFile.getAbsolutePath();
+            toCog.inRaster = OmsRasterReader.readRaster(inFile.getAbsolutePath());
             toCog.outCog = outFile.getAbsolutePath();
             toCog.pTileSize = TILE;
             toCog.pm = pm;

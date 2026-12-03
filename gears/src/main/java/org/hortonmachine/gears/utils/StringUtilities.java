@@ -22,6 +22,7 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Scanner;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 /**
@@ -190,6 +191,51 @@ public class StringUtilities {
             array[i] = Double.parseDouble(stringSplit[i].trim());
         }
         return array;
+    }
+
+    /**
+     * Parse a sequence of whole numbers and ranges, as <code>1,3,5-8</code>.
+     *
+     * <p>Ranges include both ends. Negative numbers are allowed, as <code>-3</code> or <code>-3-2</code>.
+     * Spaces around the numbers and empty parts are ignored.</p>
+     *
+     * @param sequence the comma separated numbers and ranges.
+     * @return the sorted numbers, without duplicates. Empty if the sequence is null or blank.
+     * @throws IllegalArgumentException if a part is not a number or a range, or a range is reversed.
+     */
+    public static List<Integer> parseIntegerSequence( String sequence ) {
+        TreeSet<Integer> numbers = new TreeSet<>();
+        if (sequence == null || sequence.isBlank()) {
+            return new ArrayList<>(numbers);
+        }
+        for( String part : sequence.split(",") ) {
+            part = part.trim();
+            if (part.isEmpty()) {
+                continue;
+            }
+            int from;
+            int to;
+            try {
+                // a leading dash is the sign of the first number
+                int dash = part.indexOf('-', 1);
+                if (dash > 0) {
+                    from = Integer.parseInt(part.substring(0, dash).trim());
+                    to = Integer.parseInt(part.substring(dash + 1).trim());
+                } else {
+                    from = Integer.parseInt(part);
+                    to = from;
+                }
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("Not a number or a range: " + part + ", use for example 1,3,5-8");
+            }
+            if (from > to) {
+                throw new IllegalArgumentException("The range has to go from the smaller to the larger number: " + part);
+            }
+            for( int n = from; n <= to; n++ ) {
+                numbers.add(n);
+            }
+        }
+        return new ArrayList<>(numbers);
     }
 
     public static String[] parseCommand( String command ) {

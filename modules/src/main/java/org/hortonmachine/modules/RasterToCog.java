@@ -33,7 +33,6 @@ import static org.hortonmachine.gears.io.cog.OmsRasterToCog.NAME;
 import static org.hortonmachine.gears.io.cog.OmsRasterToCog.NEAREST;
 import static org.hortonmachine.gears.io.cog.OmsRasterToCog.STATUS;
 import static org.hortonmachine.gears.io.cog.OmsRasterToCog.doPredictor_DESCRIPTION;
-import static org.hortonmachine.gears.io.cog.OmsRasterToCog.inRaster_DESCRIPTION;
 import static org.hortonmachine.gears.io.cog.OmsRasterToCog.outCog_DESCRIPTION;
 import static org.hortonmachine.gears.io.cog.OmsRasterToCog.pCompression_DESCRIPTION;
 import static org.hortonmachine.gears.io.cog.OmsRasterToCog.pDeflateLevel_DESCRIPTION;
@@ -41,7 +40,10 @@ import static org.hortonmachine.gears.io.cog.OmsRasterToCog.pResampling_DESCRIPT
 import static org.hortonmachine.gears.io.cog.OmsRasterToCog.pThreads_DESCRIPTION;
 import static org.hortonmachine.gears.io.cog.OmsRasterToCog.pTileSize_DESCRIPTION;
 
+import java.io.File;
+
 import org.hortonmachine.gears.io.cog.OmsRasterToCog;
+import org.hortonmachine.gears.libs.exceptions.ModelsIllegalargumentException;
 import org.hortonmachine.gears.libs.modules.HMConstants;
 import org.hortonmachine.gears.libs.modules.HMModel;
 
@@ -66,7 +68,7 @@ import oms3.annotations.UI;
 @Status(STATUS)
 @License(LICENSE)
 public class RasterToCog extends HMModel {
-    @Description(inRaster_DESCRIPTION)
+    @Description("The raster file to convert.")
     @UI(HMConstants.FILEIN_UI_HINT_RASTER)
     @In
     public String inRaster;
@@ -104,9 +106,11 @@ public class RasterToCog extends HMModel {
 
     @Execute
     public void process() throws Exception {
+        checkNull(inRaster, outCog);
+        if (new File(inRaster).getAbsoluteFile().equals(new File(outCog).getAbsoluteFile())) {
+            throw new ModelsIllegalargumentException("The output file can't be the input file.", this, pm);
+        }
         OmsRasterToCog toCog = new OmsRasterToCog();
-        toCog.inRaster = inRaster;
-        toCog.outCog = outCog;
         toCog.pResampling = pResampling;
         toCog.pCompression = pCompression;
         toCog.pDeflateLevel = pDeflateLevel;
@@ -114,8 +118,7 @@ public class RasterToCog extends HMModel {
         toCog.pTileSize = pTileSize;
         toCog.pThreads = pThreads;
         toCog.pm = pm;
-        toCog.doProcess = doProcess;
-        toCog.doReset = doReset;
-        toCog.process();
+        // from the file, to read GeoTIFFs by windows and keep their geokeys and color table
+        toCog.buildCogWriter().convert2Cog(pm, inRaster, outCog);
     }
 }

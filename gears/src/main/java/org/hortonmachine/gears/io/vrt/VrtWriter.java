@@ -17,7 +17,6 @@
  */
 package org.hortonmachine.gears.io.vrt;
 
-import java.awt.image.DataBuffer;
 import java.awt.image.SampleModel;
 import java.io.File;
 import java.nio.file.Path;
@@ -113,7 +112,8 @@ public class VrtWriter {
             }
             if (info.dataType() != first.dataType()) {
                 throw new IllegalArgumentException("The images need the same data type: " + info.file() + " has "
-                        + gdalDataType(info.dataType()) + ", " + first.file() + " " + gdalDataType(first.dataType()));
+                        + CoverageUtilities.getGdalDataTypeName(info.dataType()) + ", " + first.file() + " "
+                        + CoverageUtilities.getGdalDataTypeName(first.dataType()));
             }
             GeneralBounds env = info.envelope();
             xRes = Math.min(xRes, env.getSpan(0) / info.cols());
@@ -125,7 +125,7 @@ public class VrtWriter {
         }
         int width = (int) Math.ceil(snap((east - west) / xRes));
         int height = (int) Math.ceil(snap((north - south) / yRes));
-        String dataType = gdalDataType(first.dataType());
+        String dataType = CoverageUtilities.getGdalDataTypeName(first.dataType());
         Double noData = first.noData();
 
         File vrtFolder = vrtFile.getAbsoluteFile().getParentFile();
@@ -214,29 +214,6 @@ public class VrtWriter {
             }
         } finally {
             reader.dispose();
-        }
-    }
-
-    /**
-     * @param dataType a {@link DataBuffer} data type.
-     * @return the GDAL name of the data type.
-     */
-    static String gdalDataType( int dataType ) {
-        switch( dataType ) {
-        case DataBuffer.TYPE_BYTE:
-            return "Byte";
-        case DataBuffer.TYPE_USHORT:
-            return "UInt16";
-        case DataBuffer.TYPE_SHORT:
-            return "Int16";
-        case DataBuffer.TYPE_INT:
-            return "Int32";
-        case DataBuffer.TYPE_FLOAT:
-            return "Float32";
-        case DataBuffer.TYPE_DOUBLE:
-            return "Float64";
-        default:
-            throw new IllegalArgumentException("Data type not supported in a VRT: " + dataType);
         }
     }
 

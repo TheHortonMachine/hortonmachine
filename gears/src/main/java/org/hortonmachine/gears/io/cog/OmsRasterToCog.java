@@ -17,13 +17,13 @@
  */
 package org.hortonmachine.gears.io.cog;
 
-import java.io.File;
-
+import org.geotools.coverage.grid.GridCoverage2D;
 import org.hortonmachine.gears.io.cog.HMCogWriter.Compression;
 import org.hortonmachine.gears.io.cog.HMCogWriter.Resampling;
 import org.hortonmachine.gears.libs.exceptions.ModelsIllegalargumentException;
 import org.hortonmachine.gears.libs.modules.HMConstants;
 import org.hortonmachine.gears.libs.modules.HMModel;
+import org.hortonmachine.gears.libs.modules.hmraster.HMMBRaster;
 
 import oms3.annotations.Author;
 import oms3.annotations.Description;
@@ -47,9 +47,8 @@ import oms3.annotations.UI;
 @License(OmsRasterToCog.LICENSE)
 public class OmsRasterToCog extends HMModel {
     @Description(inRaster_DESCRIPTION)
-    @UI(HMConstants.FILEIN_UI_HINT_RASTER)
     @In
-    public String inRaster;
+    public GridCoverage2D inRaster;
 
     @Description(pResampling_DESCRIPTION)
     @UI("combo:" + AUTO + "," + AVERAGE + "," + NEAREST + "," + MODE)
@@ -93,7 +92,9 @@ public class OmsRasterToCog extends HMModel {
     public static final String DOCUMENTATION = """
             The COG is written as the COG driver of GDAL does: square tiles, overviews halving the resolution until the image fits a single tile, all the image directories at the beginning of the file, then the tiles of the smallest overview first and those of the full resolution last. So a client reading the file over HTTP, as a web map or QGIS, gets the part and the resolution it needs with a few range requests, without downloading the file.
 
-            The compression is lossless, and the tiles are compressed in parallel. The input is read by windows when it is a GeoTIFF, and the compressed tiles go to a temporary file next to the output, so rasters larger than the memory can be converted; BigTIFF is used when the file exceeds 4 GB. The nodata of the file is the one of the input if it has one, else NaN for floating point data and the novalue of the raster for integer data.
+            The compression is lossless, and the tiles are compressed in parallel. The compressed tiles go to a temporary file next to the output, so rasters larger than the memory can be converted; BigTIFF is used when the file exceeds 4 GB. The nodata of the file is the one of the input if it has one, else NaN for floating point data and the novalue of the raster for integer data.
+
+            The raster is read through the tiles of its image: a raster just read from a GeoTIFF, or a band taken from it by the band extraction, is read piece by piece without being loaded first, so the result of a chain can be written as COG directly, without writing it to an intermediate file. The scripting module takes the path of the raster file instead, and reads GeoTIFFs by windows.
             """;
     public static final String KEYWORDS = "IO, COG, Cloud Optimized GeoTIFF, Raster, Overviews, Writing";
     public static final String LABEL = HMConstants.RASTERPROCESSING;
@@ -114,9 +115,19 @@ public class OmsRasterToCog extends HMModel {
     @Execute
     public void process() throws Exception {
         checkNull(inRaster, outCog);
-        if (new File(inRaster).getAbsoluteFile().equals(new File(outCog).getAbsoluteFile())) {
-            throw new ModelsIllegalargumentException("The output file can't be the input file.", this, pm);
+        HMCogWriter writer = buildCogWriter();
+        // all the bands are written, also a single one
+        try (HMMBRaster raster = HMMBRaster.fromGridCoverage(inRaster)) {
+            writer.write(pm, raster, outCog);
         }
+    }
+
+    /**
+     * Build the COG writer from the parameters of the module, checking them.
+     *
+     * @return the configured writer.
+     */
+    public HMCogWriter buildCogWriter() {
         if (pDeflateLevel < 1 || pDeflateLevel > 9) {
             throw new ModelsIllegalargumentException("The deflate level has to be between 1 and 9.", this, pm);
         }
@@ -146,7 +157,7 @@ public class OmsRasterToCog extends HMModel {
             throw new ModelsIllegalargumentException("Unknown compression: " + pCompression, this, pm);
         }
 
-        new HMCogWriter().setResampling(resampling).setCompression(compression).setDeflateLevel(pDeflateLevel)
-                .setUsePredictor(doPredictor).setTileSize(pTileSize).setThreads(pThreads).convert2Cog(pm, inRaster, outCog);
+        return new HMCogWriter().setResampling(resampling).setCompression(compression).setDeflateLevel(pDeflateLevel)
+                .setUsePredictor(doPredictor).setTileSize(pTileSize).setThreads(pThreads);
     }
 }

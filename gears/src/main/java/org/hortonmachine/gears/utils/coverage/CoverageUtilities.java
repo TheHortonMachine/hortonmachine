@@ -2342,6 +2342,32 @@ public class CoverageUtilities {
      * @param raster 
      * @return the novalue or null if none defined.
      */
+    /**
+     * Get the GDAL name of a data type, as used in VRT files and by gdalinfo.
+     *
+     * @param dataType a {@link DataBuffer} data type.
+     * @return the GDAL name of the data type, as Float32.
+     * @throws IllegalArgumentException for the data types GDAL has no name for.
+     */
+    public static String getGdalDataTypeName( int dataType ) {
+        switch( dataType ) {
+        case DataBuffer.TYPE_BYTE:
+            return "Byte";
+        case DataBuffer.TYPE_USHORT:
+            return "UInt16";
+        case DataBuffer.TYPE_SHORT:
+            return "Int16";
+        case DataBuffer.TYPE_INT:
+            return "Int32";
+        case DataBuffer.TYPE_FLOAT:
+            return "Float32";
+        case DataBuffer.TYPE_DOUBLE:
+            return "Float64";
+        default:
+            throw new IllegalArgumentException("Data type without a GDAL name: " + dataType);
+        }
+    }
+
     public static Double getNovalue( GridCoverage2D raster ) {
         NoDataContainer noDataProperty = org.geotools.coverage.util.CoverageUtilities.getNoDataProperty(raster);
         if (noDataProperty != null) {
