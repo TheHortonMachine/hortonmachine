@@ -29,12 +29,14 @@ import org.geotools.data.simple.SimpleFeatureCollection;
 import org.geotools.feature.DefaultFeatureCollection;
 import org.geotools.feature.simple.SimpleFeatureBuilder;
 import org.geotools.feature.simple.SimpleFeatureTypeBuilder;
+import org.hortonmachine.gears.libs.modules.HMRaster;
 import org.hortonmachine.gears.modules.r.scanline.OmsScanLineRasterizer;
 import org.hortonmachine.gears.utils.HMTestCase;
 import org.hortonmachine.gears.utils.HMTestMaps;
 import org.hortonmachine.gears.utils.RegionMap;
 import org.hortonmachine.gears.utils.coverage.CoverageUtilities;
 import org.hortonmachine.gears.utils.features.FeatureUtilities;
+import org.hortonmachine.gears.utils.geometry.GeometryUtilities;
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Polygon;
 /**
@@ -103,6 +105,42 @@ public class TestScanLineRasterizer extends HMTestCase {
         raster.process();
 
         checkMatrixEqual(raster.outRaster.getRenderedImage(), elevationData);
+    }
+
+    /**
+     * Only the cells whose center is inside the polygon are filled, also when the border of the
+     * polygon is close to the centers outside of it.
+     */
+    public void testScanLineRasterizerCellCenters() throws Exception {
+        // grid of 10x10 cells of 1m, the centers at 0.5, 1.5, ... 9.5
+        // a square from 2.6 to 7.4 contains the centers from 3.5 to 6.5: 4x4 cells
+        Polygon square = GeometryUtilities.gf().createPolygon(new Coordinate[]{new Coordinate(2.6, 2.6),
+                new Coordinate(7.4, 2.6), new Coordinate(7.4, 7.4), new Coordinate(2.6, 7.4), new Coordinate(2.6, 2.6)});
+
+        OmsScanLineRasterizer raster = new OmsScanLineRasterizer();
+        raster.inVector = FeatureUtilities.featureCollectionFromGeometry(crs, square);
+        raster.pWest = 0.0;
+        raster.pEast = 10.0;
+        raster.pSouth = 0.0;
+        raster.pNorth = 10.0;
+        raster.pCols = 10;
+        raster.pRows = 10;
+        raster.pValue = 1.0;
+        raster.process();
+
+        try (HMRaster outRaster = HMRaster.fromGridCoverage(raster.outRaster)) {
+            for( int row = 0; row < 10; row++ ) {
+                for( int col = 0; col < 10; col++ ) {
+                    boolean inside = row >= 3 && row <= 6 && col >= 3 && col <= 6;
+                    double value = outRaster.getValue(col, row);
+                    if (inside) {
+                        assertEquals("cell " + col + "/" + row, 1.0, value, DELTA);
+                    } else {
+                        assertTrue("cell " + col + "/" + row, outRaster.isNovalue(value));
+                    }
+                }
+            }
+        }
     }
 
     public void testScanLineRasterizerUtilsMethod() throws Exception {

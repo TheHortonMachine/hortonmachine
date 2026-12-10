@@ -29,7 +29,6 @@ import static org.hortonmachine.gears.modules.r.scanline.OmsScanLineRasterizer.O
 import static org.hortonmachine.gears.modules.r.scanline.OmsScanLineRasterizer.OMSSCANLINERASTERIZER_NAME;
 import static org.hortonmachine.gears.modules.r.scanline.OmsScanLineRasterizer.OMSSCANLINERASTERIZER_STATUS;
 
-import java.awt.Point;
 import java.text.MessageFormat;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -308,7 +307,8 @@ public class OmsScanLineRasterizer extends HMModel {
 				tmpValue = ((Number) feature.getAttribute(fCat)).doubleValue();
 			}
 			final double value = tmpValue;
-			final double delta = xRes / 4.0;
+			// tolerance in cells for the centers lying on the border of a polygon
+			final double centerTolerance = 1E-9;
 
 			Runnable runner = new Runnable() {
 				public void run() {
@@ -337,26 +337,19 @@ public class OmsScanLineRasterizer extends HMModel {
 										Coordinate[] coords = internalLines.getGeometryN(l).getCoordinates();
 										if (coords.length == 2) {
 											for (int j = 0; j < coords.length; j = j + 2) {
-												Coordinate startC = new Coordinate(coords[j].x + delta, coords[j].y);
-												Coordinate endC = new Coordinate(coords[j + 1].x - delta,
-														coords[j + 1].y);
-
-												Point startPoint;
-												Point endPoint;
-												if (startC.x < endC.x) {
-													startPoint = outRasterHMR.getCell(startC);//   new Position2D(startC.x, startC.x);
-													endPoint = outRasterHMR.getCell(endC); // new Position2D(endC.x, endC.x);
-												} else {
-													startPoint = outRasterHMR.getCell(endC);
-													endPoint = outRasterHMR.getCell(startC);
-												}
-//												GridCoordinates2D startGridCoord = outRasterHMR.worldToGrid(startDP);
-//												GridCoordinates2D endGridCoord = outRasterHMR.worldToGrid(endDP);
+												double startX = Math.min(coords[j].x, coords[j + 1].x);
+												double endX = Math.max(coords[j].x, coords[j + 1].x);
 
 												/*
-												 * the part in between has to be filled
+												 * the cells whose center is inside the part of the scanline
+												 * inside the polygon have to be filled: the center of the
+												 * cell k is at west.x + k * xRes
 												 */
-												for (int k = startPoint.x; k <= endPoint.x; k++) {
+												int startCol = (int) Math.ceil((startX - west.x) / xRes - centerTolerance);
+												int endCol = (int) Math.floor((endX - west.x) / xRes + centerTolerance);
+												startCol = Math.max(startCol, 0);
+												endCol = Math.min(endCol, cols - 1);
+												for (int k = startCol; k <= endCol; k++) {
 													if (inRasterHMR != null && fCat == null) {
 														double v = inRasterHMR.getValue(k, r);
 														outRasterHMR.setValue(k, r, v);
