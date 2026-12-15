@@ -38,6 +38,7 @@ import org.geotools.coverage.grid.GridGeometry2D;
 import org.geotools.coverage.processing.CoverageProcessingException;
 import org.geotools.coverage.processing.CoverageProcessor;
 import org.geotools.coverage.processing.Operations;
+import org.geotools.util.factory.Hints;
 import org.hortonmachine.gears.libs.modules.HMConstants;
 import org.hortonmachine.gears.libs.modules.HMModel;
 import org.hortonmachine.gears.libs.monitor.IHMProgressMonitor;
@@ -96,6 +97,10 @@ public class OmsRasterReprojector extends HMModel {
     @In
     public String pInterpolation = NEAREST_NEIGHTBOUR;
 
+    @Description(OMSRASTERREPROJECTOR_P_TOLERANCE_DESCRIPTION)
+    @In
+    public double pTolerance = 0.333;
+
     @Description(OMSRASTERREPROJECTOR_OUT_RASTER_DESCRIPTION)
     @Out
     public GridCoverage2D outRaster = null;
@@ -118,6 +123,7 @@ public class OmsRasterReprojector extends HMModel {
     public static final String OMSRASTERREPROJECTOR_P_YRES_DESCRIPTION = "The optional cell size in y of the output.";
     public static final String OMSRASTERREPROJECTOR_P_OUTCODE_DESCRIPTION = "The code of the target coordinate reference system, as EPSG:32632.";
     public static final String OMSRASTERREPROJECTOR_P_INTERPOLATION_DESCRIPTION = "The interpolation of the new cells: nearest neighbour keeps the original values, as needed for classes and codes; bilinear and bicubic smooth them.";
+    public static final String OMSRASTERREPROJECTOR_P_TOLERANCE_DESCRIPTION = "The maximum error, in source cells, allowed when the coordinate transformation is approximated during resampling. 0 transforms every cell exactly. Values greater than 0 are faster, but can shift positions by up to that fraction of a cell. The default 0.333 is the GeoTools default: it allows an error of 1/3 of a cell, i.e. about 333 m on a 1000 m grid: with nearest neighbour, a cell whose position falls within that distance of a source cell border can take the value of the neighbouring source cell.";
     public static final String OMSRASTERREPROJECTOR_OUT_RASTER_DESCRIPTION = "The reprojected raster.";
 
     @Execute
@@ -146,20 +152,23 @@ public class OmsRasterReprojector extends HMModel {
         }
         pm.beginTask("Reprojecting...", IHMProgressMonitor.UNKNOWN);
 
+        // the default operations approximate the transform with a tolerance of 1/3 of a cell
+        Hints hints = new Hints(Hints.RESAMPLE_TOLERANCE, pTolerance);
+        Operations operations = new Operations(hints);
         try {
             if (gridGeometry == null) {
                 if (interpolation == null) {
-                    outRaster = (GridCoverage2D) Operations.DEFAULT.resample(inRaster, targetCrs);
+                    outRaster = (GridCoverage2D) operations.resample(inRaster, targetCrs);
                 } else {
-                    outRaster = (GridCoverage2D) Operations.DEFAULT.resample(inRaster, targetCrs, null, interpolation);
+                    outRaster = (GridCoverage2D) operations.resample(inRaster, targetCrs, null, interpolation);
                 }
             } else {
-                outRaster = (GridCoverage2D) Operations.DEFAULT.resample(inRaster, targetCrs, gridGeometry, interpolation);
+                outRaster = (GridCoverage2D) operations.resample(inRaster, targetCrs, gridGeometry, interpolation);
             }
         } catch (CoverageProcessingException e) {
             
             
-            CoverageProcessor processor = new CoverageProcessor();
+            CoverageProcessor processor = new CoverageProcessor(hints);
             ParameterValueGroup params = processor.getOperation("Resample").getParameters();
             params.parameter("Source").setValue(inRaster);
 //                params.parameter("Source").value = this.coverage

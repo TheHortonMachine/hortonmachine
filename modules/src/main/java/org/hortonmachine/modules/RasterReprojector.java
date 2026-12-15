@@ -31,6 +31,7 @@ import static org.hortonmachine.gears.modules.r.rasterreprojector.OmsRasterRepro
 import static org.hortonmachine.gears.modules.r.rasterreprojector.OmsRasterReprojector.OMSRASTERREPROJECTOR_OUT_RASTER_DESCRIPTION;
 import static org.hortonmachine.gears.modules.r.rasterreprojector.OmsRasterReprojector.OMSRASTERREPROJECTOR_P_INTERPOLATION_DESCRIPTION;
 import static org.hortonmachine.gears.modules.r.rasterreprojector.OmsRasterReprojector.OMSRASTERREPROJECTOR_P_OUTCODE_DESCRIPTION;
+import static org.hortonmachine.gears.modules.r.rasterreprojector.OmsRasterReprojector.OMSRASTERREPROJECTOR_P_TOLERANCE_DESCRIPTION;
 import static org.hortonmachine.gears.modules.r.rasterreprojector.OmsRasterReprojector.OMSRASTERREPROJECTOR_P_XRES_DESCRIPTION;
 import static org.hortonmachine.gears.modules.r.rasterreprojector.OmsRasterReprojector.OMSRASTERREPROJECTOR_P_YRES_DESCRIPTION;
 import static org.hortonmachine.gears.modules.r.rasterreprojector.OmsRasterReprojector.OMSRASTERREPROJECTOR_STATUS;
@@ -84,6 +85,10 @@ public class RasterReprojector extends HMModel {
     @In
     public String pInterpolation = NEAREST_NEIGHTBOUR;
 
+    @Description(OMSRASTERREPROJECTOR_P_TOLERANCE_DESCRIPTION)
+    @In
+    public double pTolerance = 0.333;
+
     @Description(OMSRASTERREPROJECTOR_OUT_RASTER_DESCRIPTION)
     @UI(HMConstants.FILEOUT_UI_HINT)
     @In
@@ -97,6 +102,7 @@ public class RasterReprojector extends HMModel {
         rasterreprojector.pYres = pYres;
         rasterreprojector.pCode = pCode;
         rasterreprojector.pInterpolation = pInterpolation;
+        rasterreprojector.pTolerance = pTolerance;
         rasterreprojector.pm = pm;
         rasterreprojector.doProcess = doProcess;
         rasterreprojector.doReset = doReset;
