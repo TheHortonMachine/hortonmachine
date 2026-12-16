@@ -17,6 +17,7 @@ Reprojects a raster into another coordinate reference system, optionally with a 
 | `pYres` | Double |  |  | The optional cell size in y of the output. |
 | `pCode` | CRS code |  |  | The code of the target coordinate reference system, as EPSG:32632. |
 | `pInterpolation` | String |  | `nearest neightbour` | The interpolation of the new cells: nearest neighbour keeps the original values, as needed for classes and codes; bilinear and bicubic smooth them. Allowed values: `nearest neightbour`, `bilinear`, `bicubic`. |
+| `pTolerance` | double |  | `0.333` | The maximum error, in source cells, allowed when the coordinate transformation is approximated during resampling. 0 transforms every cell exactly. Values greater than 0 are faster, but can shift positions by up to that fraction of a cell. The default 0.333 is the GeoTools default: it allows an error of 1/3 of a cell, i.e. about 333 m on a 1000 m grid: with nearest neighbour, a cell whose position falls within that distance of a source cell border can take the value of the neighbouring source cell. |
 
 **Outputs**
 
