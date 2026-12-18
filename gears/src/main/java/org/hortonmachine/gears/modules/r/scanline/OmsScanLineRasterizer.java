@@ -57,6 +57,7 @@ import org.hortonmachine.gears.utils.features.FeatureUtilities;
 import org.hortonmachine.gears.utils.geometry.EGeometryType;
 import org.hortonmachine.gears.utils.geometry.GeometryUtilities;
 import org.locationtech.jts.geom.Coordinate;
+import org.locationtech.jts.geom.Envelope;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.GeometryFactory;
 import org.locationtech.jts.geom.LineString;
@@ -137,6 +138,11 @@ public class OmsScanLineRasterizer extends HMModel {
 	@In
 	public GridCoverage2D inRaster;
 
+	@Description(OMSSCANLINERASTERIZER_P_OUTPUT_TYPE_DESCRIPTION)
+	@UI("combo:" + TYPE_DOUBLE + "," + TYPE_INT + "," + TYPE_SHORT + "," + TYPE_BYTE)
+	@In
+	public String pOutputType = TYPE_DOUBLE;
+
 	@Description(OMSSCANLINERASTERIZER_OUT_RASTER_DESCRIPTION)
 	@Out
 	public GridCoverage2D outRaster;
@@ -170,8 +176,14 @@ public class OmsScanLineRasterizer extends HMModel {
 
 	public static final String OMSSCANLINERASTERIZER_P_USEPIP_DESCRIPTION = "If true, the slower point in polygon mode is used, for the geometries where the scanline fails. It needs the raster and the constant value.";
 	public static final String OMSSCANLINERASTERIZER_IN_RASTER_DESCRIPTION = "An optional raster that gives the grid, instead of bounds, rows and columns; without value and field, also the values of the cells.";
+	public static final String OMSSCANLINERASTERIZER_P_OUTPUT_TYPE_DESCRIPTION = "The data type of the output raster: double (default), int, short or byte. Values are truncated to the type. The novalue is -9999, but 255 for byte.";
 	public static final String OMSSCANLINERASTERIZER_OUT_RASTER_DESCRIPTION = "The rasterized polygons.";
 	// PARAMS DESCR END
+
+	public static final String TYPE_DOUBLE = "double";
+	public static final String TYPE_INT = "int";
+	public static final String TYPE_SHORT = "short";
+	public static final String TYPE_BYTE = "byte";
 
 //    private WritableRaster outWR;
 //    private int height;
@@ -232,8 +244,27 @@ public class OmsScanLineRasterizer extends HMModel {
 //
 //            outWR = CoverageUtilities.createWritableRaster(width, height, null, null, doubleNovalue);
 //        }
-		try (var outRasterHMR = new HMRaster.HMRasterWritableBuilder().setName("rasterized").setRegion(regionMap)
-				.setCrs(vectorCrs).setNoValue(doubleNovalue).build()) {
+		var builder = new HMRaster.HMRasterWritableBuilder().setName("rasterized").setRegion(regionMap)
+				.setCrs(vectorCrs);
+		String outputType = pOutputType == null ? TYPE_DOUBLE : pOutputType.trim().toLowerCase();
+		switch (outputType) {
+		case TYPE_DOUBLE:
+			builder.setNoValue(doubleNovalue);
+			break;
+		case TYPE_INT:
+			builder.setDoInteger(true).setNoValue(doubleNovalue);
+			break;
+		case TYPE_SHORT:
+			builder.setDoShort(true).setNoValue(doubleNovalue);
+			break;
+		case TYPE_BYTE:
+			// -9999 does not fit a byte: the default byte novalue is used
+			builder.setDoByte(true);
+			break;
+		default:
+			throw new ModelsIllegalargumentException("Unknown output type: " + pOutputType, this, pm);
+		}
+		try (var outRasterHMR = builder.build()) {
 
 			GeometryDescriptor geometryDescriptor = schema.getGeometryDescriptor();
 			if (EGeometryType.isPoint(geometryDescriptor)) {
@@ -293,6 +324,8 @@ public class OmsScanLineRasterizer extends HMModel {
 
 		ExecutorService fixedThreadPool = Executors.newFixedThreadPool(getDefaultThreadsNum());
 		double xRes = outRasterHMR.getXRes();
+		double yRes = outRasterHMR.getYRes();
+		double north = outRasterHMR.getRegionMap().getNorth();
 		int rows = outRasterHMR.getRows();
 		int cols = outRasterHMR.getCols();
 		while (featureIterator.hasNext()) {
@@ -319,7 +352,15 @@ public class OmsScanLineRasterizer extends HMModel {
 							final Geometry geometryN = geometry.getGeometryN(i);
 							// PreparedGeometry preparedGeometryN =
 							// PreparedGeometryFactory.prepare(geometryN);
-							for (int r = 0; r < rows; r++) {
+							/*
+							 * only the rows whose center line can cross the polygon: the center of
+							 * the row r is at north - (r + 0.5) * yRes. One row more on each side
+							 * keeps the centers on the border of the envelope.
+							 */
+							Envelope envelope = geometryN.getEnvelopeInternal();
+							int fromRow = Math.max(0, (int) Math.floor((north - envelope.getMaxY()) / yRes - 0.5) - 1);
+							int toRow = Math.min(rows - 1, (int) Math.ceil((north - envelope.getMinY()) / yRes - 0.5) + 1);
+							for (int r = fromRow; r <= toRow; r++) {
 								// do scan line to fill the polygon
 								Coordinate west = outRasterHMR.getWorld(0, r);
 								Coordinate east = outRasterHMR.getWorld(cols - 1, r);

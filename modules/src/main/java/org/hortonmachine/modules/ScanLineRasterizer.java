@@ -32,6 +32,7 @@ import static org.hortonmachine.gears.modules.r.scanline.OmsScanLineRasterizer.O
 import static org.hortonmachine.gears.modules.r.scanline.OmsScanLineRasterizer.OMSSCANLINERASTERIZER_P_COLS_DESCRIPTION;
 import static org.hortonmachine.gears.modules.r.scanline.OmsScanLineRasterizer.OMSSCANLINERASTERIZER_P_EAST_DESCRIPTION;
 import static org.hortonmachine.gears.modules.r.scanline.OmsScanLineRasterizer.OMSSCANLINERASTERIZER_P_NORTH_DESCRIPTION;
+import static org.hortonmachine.gears.modules.r.scanline.OmsScanLineRasterizer.OMSSCANLINERASTERIZER_P_OUTPUT_TYPE_DESCRIPTION;
 import static org.hortonmachine.gears.modules.r.scanline.OmsScanLineRasterizer.OMSSCANLINERASTERIZER_P_ROWS_DESCRIPTION;
 import static org.hortonmachine.gears.modules.r.scanline.OmsScanLineRasterizer.OMSSCANLINERASTERIZER_P_SOUTH_DESCRIPTION;
 import static org.hortonmachine.gears.modules.r.scanline.OmsScanLineRasterizer.OMSSCANLINERASTERIZER_P_USEPIP_DESCRIPTION;
@@ -117,6 +118,12 @@ public class ScanLineRasterizer extends HMModel {
     @In
     public String inRaster;
 
+    @Description(OMSSCANLINERASTERIZER_P_OUTPUT_TYPE_DESCRIPTION)
+    @UI("combo:" + OmsScanLineRasterizer.TYPE_DOUBLE + "," + OmsScanLineRasterizer.TYPE_INT + ","
+            + OmsScanLineRasterizer.TYPE_SHORT + "," + OmsScanLineRasterizer.TYPE_BYTE)
+    @In
+    public String pOutputType = OmsScanLineRasterizer.TYPE_DOUBLE;
+
     @Description(OMSSCANLINERASTERIZER_OUT_RASTER_DESCRIPTION)
     @UI(HMConstants.FILEOUT_UI_HINT)
     @In
@@ -136,6 +143,7 @@ public class ScanLineRasterizer extends HMModel {
         scanlinerasterizer.pRows = pRows;
         scanlinerasterizer.pCols = pCols;
         scanlinerasterizer.pUsePointInPolygon = pUsePointInPolygon;
+        scanlinerasterizer.pOutputType = pOutputType;
         scanlinerasterizer.pm = pm;
         scanlinerasterizer.doProcess = doProcess;
         scanlinerasterizer.doReset = doReset;

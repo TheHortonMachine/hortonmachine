@@ -143,6 +143,62 @@ public class TestScanLineRasterizer extends HMTestCase {
         }
     }
 
+    /**
+     * Class codes from a field into a short raster: the data type is short, the codes are kept, the
+     * cells outside of the polygons are novalue. The squares touch the first and last rows, which
+     * are at the limits of the rows scanned for each polygon.
+     */
+    public void testScanLineRasterizerShortOutput() throws Exception {
+        // grid of 10x10 cells of 1m: an upper square on the rows 0-3, cols 0-3, a lower one on
+        // the rows 6-9, cols 5-9
+        SimpleFeatureTypeBuilder b = new SimpleFeatureTypeBuilder();
+        b.setName("classes");
+        b.setCRS(crs);
+        b.add("the_geom", Polygon.class);
+        b.add("code", Integer.class);
+        SimpleFeatureType type = b.buildFeatureType();
+        SimpleFeatureBuilder builder = new SimpleFeatureBuilder(type);
+        DefaultFeatureCollection fc = new DefaultFeatureCollection();
+        builder.addAll(new Object[]{square(0, 6, 4, 10), 910});
+        fc.add(builder.buildFeature(null));
+        builder.addAll(new Object[]{square(5, 0, 10, 4), 422});
+        fc.add(builder.buildFeature(null));
+
+        OmsScanLineRasterizer raster = new OmsScanLineRasterizer();
+        raster.inVector = fc;
+        raster.pWest = 0.0;
+        raster.pEast = 10.0;
+        raster.pSouth = 0.0;
+        raster.pNorth = 10.0;
+        raster.pCols = 10;
+        raster.pRows = 10;
+        raster.fCat = "code";
+        raster.pOutputType = OmsScanLineRasterizer.TYPE_SHORT;
+        raster.process();
+
+        assertEquals(java.awt.image.DataBuffer.TYPE_SHORT,
+                raster.outRaster.getRenderedImage().getSampleModel().getDataType());
+        try (HMRaster outRaster = HMRaster.fromGridCoverage(raster.outRaster)) {
+            for( int row = 0; row < 10; row++ ) {
+                for( int col = 0; col < 10; col++ ) {
+                    double value = outRaster.getValue(col, row);
+                    if (row <= 3 && col <= 3) {
+                        assertEquals("cell " + col + "/" + row, 910.0, value, DELTA);
+                    } else if (row >= 6 && col >= 5) {
+                        assertEquals("cell " + col + "/" + row, 422.0, value, DELTA);
+                    } else {
+                        assertTrue("cell " + col + "/" + row, outRaster.isNovalue(value));
+                    }
+                }
+            }
+        }
+    }
+
+    private Polygon square( double minX, double minY, double maxX, double maxY ) {
+        return GeometryUtilities.gf().createPolygon(new Coordinate[]{new Coordinate(minX, minY), new Coordinate(maxX, minY),
+                new Coordinate(maxX, maxY), new Coordinate(minX, maxY), new Coordinate(minX, minY)});
+    }
+
     public void testScanLineRasterizerUtilsMethod() throws Exception {
         RandomIter rasterIter = CoverageUtilities.getRandomIterator(elevationCoverage);
         RegionMap regionMap = CoverageUtilities.getRegionParamsFromGridCoverage(elevationCoverage);

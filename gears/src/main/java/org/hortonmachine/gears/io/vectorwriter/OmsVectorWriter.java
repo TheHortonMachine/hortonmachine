@@ -28,11 +28,18 @@ import static org.hortonmachine.gears.io.vectorwriter.OmsVectorWriter.OMSVECTORW
 import static org.hortonmachine.gears.io.vectorwriter.OmsVectorWriter.OMSVECTORWRITER_STATUS;
 import static org.hortonmachine.gears.libs.modules.HMConstants.FEATUREWRITER;
 
+import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 
 import org.geotools.data.simple.SimpleFeatureCollection;
 import org.geotools.feature.FeatureCollection;
+import org.geotools.feature.collection.DecoratingSimpleFeatureCollection;
+import org.geotools.geojson.feature.FeatureJSON;
+import org.geotools.geojson.geom.GeometryJSON;
+import org.geotools.geometry.jts.ReferencedEnvelope;
 import org.hortonmachine.dbs.compat.EDb;
 import org.hortonmachine.dbs.geopackage.GeopackageCommonDb;
 import org.hortonmachine.dbs.utils.SqlName;
@@ -90,7 +97,7 @@ public class OmsVectorWriter extends HMModel {
     // PARAM NAMES START
     public static final String OMSVECTORWRITER_DESCRIPTION = "Vectors features writer to file module.";
     public static final String OMSVECTORWRITER_DOCUMENTATION = "";
-    public static final String OMSVECTORWRITER_KEYWORDS = "IO, Shapefile, Feature, Vector, Writing";
+    public static final String OMSVECTORWRITER_KEYWORDS = "IO, Shapefile, Geopackage, GeoJSON, Feature, Vector, Writing";
     public static final String OMSVECTORWRITER_LABEL = FEATUREWRITER;
     public static final String OMSVECTORWRITER_NAME = "vectorwriter";
     public static final int OMSVECTORWRITER_STATUS = 40;
@@ -167,13 +174,50 @@ public class OmsVectorWriter extends HMModel {
 				SpatialDbsImportUtils.importFeatureCollection(db, inVector, table, -1, false, pm);
 				db.updateFeatureTableBounds(table);
 			}
+        } else if (name.toLowerCase().endsWith("geojson") || name.toLowerCase().endsWith("json")) {
+            if (vectorFile.exists() && !doOverwrite) {
+                throw new ModelsIOException("Overwriting is disabled. First delete the data.", this);
+            }
+            writeGeojson(vectorFile, inVector);
         } else {
             throw new IOException("Format is currently not supported for file: " + name);
         }
     }
 
     /**
-     * Fast write access mode. 
+     * Write a feature collection to GeoJSON.
+     *
+     * <p>Data in WGS84 are written as RFC 7946 GeoJSON, without crs member and
+     * with 7 decimals (about 1 cm). Data in any other CRS are written in that CRS,
+     * with the legacy crs member naming it (as GDAL, QGIS and the vector reader
+     * understand it) and 3 decimals.
+     */
+    private static void writeGeojson( File vectorFile, SimpleFeatureCollection fc ) throws Exception {
+        CoordinateReferenceSystem crs = fc.getSchema().getCoordinateReferenceSystem();
+        Integer srid = crs != null ? CrsUtilities.getSrid(crs) : null;
+        boolean isWgs84 = crs == null || (srid != null && srid == 4326);
+
+        SimpleFeatureCollection toWrite = fc;
+        if (isWgs84) {
+            // the crs member is written from the bounds' crs: without it, the
+            // output is standard GeoJSON
+            toWrite = new DecoratingSimpleFeatureCollection(fc){
+                @Override
+                public ReferencedEnvelope getBounds() {
+                    return new ReferencedEnvelope(delegate.getBounds(), null);
+                }
+            };
+        }
+
+        FeatureJSON fjson = new FeatureJSON(new GeometryJSON(isWgs84 ? 7 : 3));
+        fjson.setEncodeFeatureCollectionCRS(!isWgs84);
+        try (OutputStream out = new BufferedOutputStream(new FileOutputStream(vectorFile))) {
+            fjson.writeFeatureCollection(toWrite, out);
+        }
+    }
+
+    /**
+     * Fast write access mode.
      * 
      * @param path the vector file path.
      * @param featureCollection the {@link FeatureCollection} to write.
