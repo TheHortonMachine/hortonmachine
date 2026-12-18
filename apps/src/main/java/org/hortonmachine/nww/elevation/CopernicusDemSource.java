@@ -308,16 +308,49 @@ public class CopernicusDemSource {
     /**
      * Do some work with the reader of a tile, holding its lock, so that the reader is not
      * disposed meanwhile.
+     *
+     * <p>The COG stream keeps the downloaded bytes, the header included, in soft references:
+     * under memory pressure they are collected and a reader kept open fails on its next read
+     * (a NullPointerException or a missing tile offsets field). A failing reader is then
+     * discarded and the work retried once with a new one, which reads the header again.</p>
      */
     private <T> T withReader( String tileName, ReaderWork<T> work ) throws Exception {
+        boolean retried = false;
         while( true ) {
             ReaderHandle handle = getReader(tileName);
             synchronized (handle) {
                 if (!handle.disposed) {
-                    return work.run(handle.reader);
+                    try {
+                        return work.run(handle.reader);
+                    } catch (Exception e) {
+                        discardReader(tileName, handle);
+                        if (retried) {
+                            throw e;
+                        }
+                        retried = true;
+                        Logger.INSTANCE.insertWarning("CopernicusDemSource",
+                                "Reading " + tileName + " failed, retrying with a new reader: " + e.getMessage());
+                    }
                 }
                 // removed from the open readers and disposed after it was taken: a new one
             }
+        }
+    }
+
+    /**
+     * Remove a reader from the open ones and dispose it, holding its lock.
+     */
+    private void discardReader( String tileName, ReaderHandle handle ) {
+        synchronized (readers) {
+            if (readers.get(tileName) == handle) {
+                readers.remove(tileName);
+            }
+        }
+        handle.disposed = true;
+        try {
+            handle.reader.dispose();
+        } catch (Exception e) {
+            // nothing to do, the reader is discarded anyway
         }
     }
 

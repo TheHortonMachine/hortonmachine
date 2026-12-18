@@ -58,7 +58,7 @@ import gov.nasa.worldwind.terrain.SectorGeometryList;
 public class NwwUtilities {
 
     public static final String[] SUPPORTED_EXTENSIONS = {"shp", "mbtiles", "map", "rl2", "sqlite", "asc", "tif", "tiff", "vrt", "gpkg",
-            "las", "laz"};
+            "las", "laz", "parquet"};
 
     public static final CoordinateReferenceSystem GPS_CRS = DefaultGeographicCRS.WGS84;
     public static final int GPS_CRS_SRID = 4326;

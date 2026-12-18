@@ -31,7 +31,9 @@ import org.geotools.api.referencing.crs.CoordinateReferenceSystem;
 import org.geotools.api.style.Style;
 import org.geotools.data.simple.SimpleFeatureCollection;
 import org.geotools.gce.geotiff.GeoTiffReader;
+import org.hortonmachine.gears.io.geoparquet.HMGeoParquet;
 import org.hortonmachine.gears.io.stac.HMStacAsset;
+import org.hortonmachine.gears.io.stac.assets.handlers.GeoParquetHandler;
 import org.hortonmachine.gears.io.stac.assets.handlers.GeotiffHandler;
 import org.hortonmachine.gears.io.stac.auth.HMStacAccess;
 import org.hortonmachine.gears.libs.monitor.DummyProgressMonitor;
@@ -139,6 +141,8 @@ public class NwwStacLoader {
                     try {
                         if (selected.raster()) {
                             loaded.add(new LoadedAsset(selected, makeRasterLayer(selected), null, null));
+                        } else if (selected.asset().getHandler() instanceof GeoParquetHandler) {
+                            loaded.add(loadGeoParquet(selected));
                         } else {
                             SimpleFeatureCollection features = readVector(selected);
                             loaded.add(new LoadedAsset(selected, null, features,
@@ -208,6 +212,29 @@ public class NwwStacLoader {
         Envelope view = wwjPanel.getViewportBounds();
         if (view == null || !view.intersects(bounds)) {
             wwjPanel.goTo(Sector.fromDegrees(bounds.getMinY(), bounds.getMaxY(), bounds.getMinX(), bounds.getMaxX()), true);
+        }
+    }
+
+    /**
+     * Read a GeoParquet asset, in place where possible, else downloaded: in memory as the other
+     * vector assets up to {@link NwwLayerLoader#STREAMING_FEATURES_THRESHOLD} features, else as
+     * a layer reading only where the map is drawn, which keeps the data open.
+     */
+    private LoadedAsset loadGeoParquet( SelectedAsset selected ) throws Exception {
+        GeoParquetHandler handler = (GeoParquetHandler) selected.asset().getHandler();
+        HMGeoParquet parquet = handler.open(new DummyProgressMonitor());
+        try {
+            if (parquet.getCount(null) <= NwwLayerLoader.STREAMING_FEATURES_THRESHOLD) {
+                SimpleFeatureCollection features = NwwLayerLoader.readInMemory(parquet, null);
+                parquet.close();
+                return new LoadedAsset(selected, null, features, features.isEmpty() ? "the asset contains no features" : null);
+            }
+            LayerSource source = LayerSource.ofWebService(selected.href(), selected.name(), null);
+            Layer layer = layerLoader.makeGeoParquetLayer(parquet, source.path(), source, LocalStyleStore.read(source));
+            return new LoadedAsset(selected, layer, null, null);
+        } catch (Exception e) {
+            parquet.close();
+            throw e;
         }
     }
 

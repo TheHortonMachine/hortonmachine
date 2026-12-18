@@ -37,7 +37,9 @@ import javax.swing.SwingUtilities;
 import org.geotools.api.data.SimpleFeatureSource;
 import org.geotools.api.data.SimpleFeatureStore;
 import org.geotools.api.feature.simple.SimpleFeatureType;
+import org.geotools.api.feature.simple.SimpleFeature;
 import org.geotools.api.feature.type.GeometryDescriptor;
+import org.geotools.api.filter.Filter;
 import org.geotools.api.parameter.GeneralParameterValue;
 import org.geotools.api.parameter.ParameterValue;
 import org.geotools.api.referencing.crs.CoordinateReferenceSystem;
@@ -48,6 +50,7 @@ import org.geotools.api.style.Symbolizer;
 import org.geotools.coverage.grid.io.AbstractGridFormat;
 import org.geotools.data.collection.ListFeatureCollection;
 import org.geotools.data.simple.SimpleFeatureCollection;
+import org.geotools.data.simple.SimpleFeatureIterator;
 import org.geotools.filter.text.ecql.ECQL;
 import org.geotools.gce.imagemosaic.ImageMosaicFormat;
 import org.geotools.styling.SLD;
@@ -62,6 +65,7 @@ import org.hortonmachine.dbs.rasterlite.Rasterlite2Db;
 import org.hortonmachine.dbs.utils.SqlName;
 import org.hortonmachine.dbs.utils.TableName;
 import org.geotools.gce.geotiff.GeoTiffReader;
+import org.hortonmachine.gears.io.geoparquet.HMGeoParquet;
 import org.hortonmachine.gears.io.las.core.ALasReader;
 import org.hortonmachine.gears.io.stac.assets.handlers.GeotiffHandler;
 import org.hortonmachine.gears.io.las.core.ILasHeader;
@@ -363,6 +367,100 @@ public class NwwLayerLoader {
     }
 
     /**
+     * Load a GeoParquet file: in memory as the other vectors up to
+     * {@link #STREAMING_FEATURES_THRESHOLD} features, counted from the metadata of the file,
+     * else read only where the map is drawn. The style is the one of the .sld file next to it,
+     * if there is one.
+     */
+    private void loadGeoParquet( File parquetFile ) throws Exception {
+        String name = FileUtilities.getNameWithoutExtention(parquetFile);
+        LayerSource source = new LayerSource(parquetFile, null);
+        HMGeoParquet parquet = HMGeoParquet.open(parquetFile.getAbsolutePath());
+        Style style;
+        try {
+            style = SldUtilities.getStyleFromFile(parquetFile);
+            if (parquet.getCount(null) <= STREAMING_FEATURES_THRESHOLD) {
+                SimpleFeatureCollection readFC = readInMemory(parquet, null);
+                parquet.close();
+                Layer layer = loadFeatureCollection(parquetFile, name, null, readFC, null, style, null);
+                if (layer != null) {
+                    source.attachTo(layer);
+                }
+                return;
+            }
+        } catch (Exception e) {
+            parquet.close();
+            throw e;
+        }
+        loadGeoParquetLayer(parquet, name, source, style);
+    }
+
+    /**
+     * Load GeoParquet data as a layer read only where the map is drawn, as for the remote data of
+     * the STAC assets.
+     *
+     * @param parquet the open data, owned by the layer from now on.
+     * @param name the name of the layer.
+     * @param source the source of the layer.
+     * @param style the style, <code>null</code> for the next of the default colors.
+     * @return the layer added.
+     * @throws Exception if the data can't be read.
+     */
+    public Layer loadGeoParquetLayer( HMGeoParquet parquet, String name, LayerSource source, Style style )
+            throws Exception {
+        Layer layer = makeGeoParquetLayer(parquet, name, source, style);
+        addLayer(layer);
+        return layer;
+    }
+
+    /**
+     * Make a layer of GeoParquet data read only where the map is drawn, as
+     * {@link #loadGeoParquetLayer(HMGeoParquet, String, LayerSource, Style)}, without adding it
+     * to the viewer.
+     *
+     * @return the layer, with the source attached.
+     */
+    public Layer makeGeoParquetLayer( HMGeoParquet parquet, String name, LayerSource source, Style style )
+            throws Exception {
+        DbTiledFeatureLayer layer = createGeoParquetLayer(parquet, name, source.filter(), style);
+        source.attachTo(layer);
+        return layer;
+    }
+
+    /**
+     * Read GeoParquet features in memory, as for the data small enough to be loaded as the other
+     * vectors.
+     *
+     * @param parquet the open data, which can be closed after.
+     * @param filter the filter, <code>null</code> for all.
+     * @return the features, with the type of the data also if none matches.
+     * @throws Exception if the data can't be read.
+     */
+    public static SimpleFeatureCollection readInMemory( HMGeoParquet parquet, Filter filter ) throws Exception {
+        List<SimpleFeature> features = new ArrayList<>();
+        try (SimpleFeatureIterator iterator = parquet.read(filter).features()) {
+            while( iterator.hasNext() ) {
+                features.add(iterator.next());
+            }
+        }
+        return new ListFeatureCollection(parquet.getSchema(), features);
+    }
+
+    private DbTiledFeatureLayer createGeoParquetLayer( HMGeoParquet parquet, String name, String where, Style style )
+            throws Exception {
+        try {
+            if (style == null) {
+                style = createDefaultStyle(parquet.getSchema(), nextDefaultColor());
+            }
+            // the layer owns the data from now on
+            return new DbTiledFeatureLayer(name, parquet, where, style);
+        } catch (Exception e) {
+            parquet.close();
+            throw e;
+        }
+    }
+
+    /**
      * @return <code>true</code> if the table has more than {@link #STREAMING_FEATURES_THRESHOLD}
      *          features, counted on the spatial index up to the threshold.
      */
@@ -657,6 +755,8 @@ public class NwwLayerLoader {
                 addLayer(new MBTilesNwwLayer(selectedFile));
             } else if (lowerName.endsWith(".gpkg")) {
                 loadGeopackage(selectedFile);
+            } else if (lowerName.endsWith("." + HMConstants.PARQUET)) {
+                loadGeoParquet(selectedFile);
             } else if (lowerName.endsWith(".map")) {
                 String layerName = FileUtilities.getNameWithoutExtention(selectedFile);
                 addLayer(new MapsforgeNwwLayer(layerName, new File[]{selectedFile}, null, null));
@@ -850,11 +950,24 @@ public class NwwLayerLoader {
      */
     public Layer reloadVectorLayer( Layer layer, String filter, Style style ) throws Exception {
         LayerSource source = LayerSource.of(layer);
-        if (source == null || !(source.isShapefile() || source.isGeopackageTable() || source.isDatabaseTable())) {
-            throw new IllegalArgumentException(
-                    "The layer is not read from a shapefile, a geopackage table or a database table: " + layer.getName());
-        }
         String where = filter == null || filter.isBlank() ? null : filter.trim();
+        if (layer instanceof DbTiledFeatureLayer && ((DbTiledFeatureLayer) layer).getGeoParquet() != null) {
+            // GeoParquet, local or remote, read again only where the map is drawn, with data
+            // opened again, since the replaced layer closes its one
+            DbTiledFeatureLayer tiled = (DbTiledFeatureLayer) layer;
+            Style tiledStyle = style != null ? style : tiled.getStyle();
+            HMGeoParquet parquet = HMGeoParquet.open(tiled.getGeoParquet().getPath());
+            DbTiledFeatureLayer replacement = createGeoParquetLayer(parquet, layer.getName(), where, tiledStyle);
+            if (source != null) {
+                source.withFilter(where).attachTo(replacement);
+            }
+            return replacement;
+        }
+        if (source == null || !(source.isShapefile() || source.isGeopackageTable() || source.isDatabaseTable()
+                || source.isGeoParquet())) {
+            throw new IllegalArgumentException("The layer is not read from a shapefile, a geopackage table, a database table "
+                    + "or a GeoParquet file: " + layer.getName());
+        }
         if (layer instanceof DbTiledFeatureLayer && (source.isGeopackageTable() || source.isDatabaseTable())) {
             // read again only where the map is drawn, with a database of its own, since the
             // replaced layer closes its one
@@ -879,6 +992,11 @@ public class NwwLayerLoader {
             }
             readFC = where == null ? featureSource.getFeatures() : featureSource.getFeatures(ECQL.toFilter(where));
             field2ValuesMap = readCodes(source.file());
+            styleFile = source.file();
+        } else if (source.isGeoParquet()) {
+            try (HMGeoParquet parquet = HMGeoParquet.open(source.file().getAbsolutePath())) {
+                readFC = readInMemory(parquet, where == null ? null : ECQL.toFilter(where));
+            }
             styleFile = source.file();
         } else if (source.isDatabaseTable()) {
             // read in the same extent as before, as the map view the table was loaded in
@@ -1033,14 +1151,15 @@ public class NwwLayerLoader {
                 db.updateSldStyle(SqlName.m(source.table()), sld);
             }
             return source.file();
-        } else if (source.isShapefile() || isRasterFile(source.file())) {
+        } else if (source.isShapefile() || source.isGeoParquet() || isRasterFile(source.file())) {
             File sldFile = new File(source.file().getParentFile(),
                     FileUtilities.getNameWithoutExtention(source.file()) + "." + SldUtilities.SLD_EXTENSION);
             FileUtilities.writeFile(sld, sldFile);
             return sldFile;
         }
         throw new IllegalArgumentException(
-                "The style can be saved only for shapefiles, geopackage tables and raster files: " + source.path());
+                "The style can be saved only for shapefiles, geopackage tables, GeoParquet files and raster files: "
+                        + source.path());
     }
 
     /**

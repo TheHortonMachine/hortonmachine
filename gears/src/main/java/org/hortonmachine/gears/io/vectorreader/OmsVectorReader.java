@@ -60,6 +60,7 @@ import org.hortonmachine.dbs.compat.GeometryColumn;
 import org.hortonmachine.dbs.geopackage.GeopackageCommonDb;
 import org.hortonmachine.dbs.utils.SqlName;
 import org.hortonmachine.dbs.utils.TableName;
+import org.hortonmachine.gears.io.geoparquet.HMGeoParquet;
 import org.hortonmachine.gears.io.properties.OmsPropertiesFeatureReader;
 import org.hortonmachine.gears.io.shapefile.OmsShapefileFeatureReader;
 import org.hortonmachine.gears.libs.exceptions.ModelsIllegalargumentException;
@@ -115,7 +116,7 @@ public class OmsVectorReader extends HMModel {
     // PARAM NAMES START
     public static final String OMSVECTORREADER_DESCRIPTION = "Vectors features reader module.";
     public static final String OMSVECTORREADER_DOCUMENTATION = "";
-    public static final String OMSVECTORREADER_KEYWORDS = "IO, Shapefile, Feature, Vector, Reading";
+    public static final String OMSVECTORREADER_KEYWORDS = "IO, Shapefile, GeoPackage, GeoParquet, Feature, Vector, Reading";
     public static final String OMSVECTORREADER_LABEL = FEATUREREADER;
     public static final String OMSVECTORREADER_NAME = "vectorreader";
     public static final int OMSVECTORREADER_STATUS = 40;
@@ -123,7 +124,7 @@ public class OmsVectorReader extends HMModel {
     public static final String OMSVECTORREADER_AUTHORNAMES = "Andrea Antonello";
     public static final String OMSVECTORREADER_AUTHORCONTACTS = "http://www.hydrologis.com";
     public static final String OMSVECTORREADER_P_TYPE_DESCRIPTION = "The vector type to read (Supported is: shp, properties).";
-    public static final String OMSVECTORREADER_FILE_DESCRIPTION = "The vector file to read.";
+    public static final String OMSVECTORREADER_FILE_DESCRIPTION = "The vector file to read (shp, gpkg[#table], geojson, properties, GeoParquet file, folder, http(s) or s3 uri[#type]).";
     public static final String OMSVECTORREADER_TABLE_DESCRIPTION = "The table name (where applicable).";
     public static final String OMSVECTORREADER_OUT_VECTOR_DESCRIPTION = "The read feature collection.";
     // PARAM NAMES STOP
@@ -135,6 +136,11 @@ public class OmsVectorReader extends HMModel {
         }
 
         checkNull(file);
+
+        if (HMGeoParquet.isGeoParquet(file)) {
+            outVector = readGeoParquet();
+            return;
+        }
 
         File vectorFile = new File(file);
         String name = vectorFile.getName();
@@ -249,6 +255,24 @@ public class OmsVectorReader extends HMModel {
 			throw new ModelsIllegalargumentException("The input file does not exist: " + vectorFile, this);
 		}
 	}
+
+    /**
+     * Read GeoParquet through {@link HMGeoParquet}.
+     *
+     * <p>The returned collection is lazy, so the data is left open: filters, and in particular bbox
+     * filters on files that have a covering bbox column, are pushed down to DuckDB.</p>
+     */
+    private SimpleFeatureCollection readGeoParquet() throws Exception {
+        HMGeoParquet parquet;
+        try {
+            parquet = HMGeoParquet.open(file);
+        } catch (ModelsIllegalargumentException e) {
+            throw e;
+        } catch (IllegalArgumentException e) {
+            throw new ModelsIllegalargumentException(e.getMessage(), this);
+        }
+        return parquet.read(filter);
+    }
 
     /**
      * Fast read access mode. 

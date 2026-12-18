@@ -311,6 +311,7 @@ public class HMConstants {
     public static final String GRASS = "grass";
     public static final String SHP = "shp";
     public static final String GPKG = "gpkg";
+    public static final String PARQUET = "parquet";
     public static final String LAS = "las";
     public static final String LAZ = "laz";
 
