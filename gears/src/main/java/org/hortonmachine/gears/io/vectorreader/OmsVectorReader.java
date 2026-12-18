@@ -32,9 +32,6 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
 import java.io.Reader;
-import java.sql.Struct;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,9 +41,6 @@ import org.geotools.api.data.DataStoreFinder;
 import org.geotools.api.data.FileDataStore;
 import org.geotools.api.data.FileDataStoreFinder;
 import org.geotools.api.data.SimpleFeatureSource;
-import org.geotools.api.feature.simple.SimpleFeatureType;
-import org.geotools.api.feature.type.AttributeDescriptor;
-import org.geotools.api.feature.type.GeometryDescriptor;
 import org.geotools.api.filter.BinaryLogicOperator;
 import org.geotools.api.filter.Filter;
 import org.geotools.api.filter.Not;
@@ -56,19 +50,17 @@ import org.geotools.api.filter.spatial.BBOX;
 import org.geotools.api.filter.spatial.BinarySpatialOperator;
 import org.geotools.data.crs.ForceCoordinateSystemFeatureResults;
 import org.geotools.data.simple.SimpleFeatureCollection;
-import org.geotools.data.store.ReTypingFeatureCollection;
-import org.geotools.feature.simple.SimpleFeatureTypeBuilder;
 import org.geotools.feature.FeatureCollection;
 import org.geotools.feature.collection.FilteringSimpleFeatureCollection;
 import org.geotools.geojson.feature.FeatureJSON;
 import org.geotools.filter.text.cql2.CQL;
 import org.geotools.geometry.jts.ReferencedEnvelope;
-import org.geotools.jdbc.JDBCDataStoreFactory;
 import org.hortonmachine.dbs.compat.EDb;
 import org.hortonmachine.dbs.compat.GeometryColumn;
 import org.hortonmachine.dbs.geopackage.GeopackageCommonDb;
 import org.hortonmachine.dbs.utils.SqlName;
 import org.hortonmachine.dbs.utils.TableName;
+import org.hortonmachine.gears.io.geoparquet.HMGeoParquet;
 import org.hortonmachine.gears.io.properties.OmsPropertiesFeatureReader;
 import org.hortonmachine.gears.io.shapefile.OmsShapefileFeatureReader;
 import org.hortonmachine.gears.libs.exceptions.ModelsIllegalargumentException;
@@ -145,7 +137,7 @@ public class OmsVectorReader extends HMModel {
 
         checkNull(file);
 
-        if (isGeoParquet(file)) {
+        if (HMGeoParquet.isGeoParquet(file)) {
             outVector = readGeoParquet();
             return;
         }
@@ -265,188 +257,21 @@ public class OmsVectorReader extends HMModel {
 	}
 
     /**
-     * Checks whether a path points to GeoParquet data.
+     * Read GeoParquet through {@link HMGeoParquet}.
      *
-     * <p>Recognized are: a <code>.parquet</code> file (local, http(s) or s3), an s3 prefix ending with
-     * <code>/</code> (folder or hive partitioned dataset) and a local folder containing <code>.parquet</code>
-     * files. An optional <code>#typename</code> suffix is ignored here.</p>
-     *
-     * @param path the path or uri to check.
-     * @return <code>true</code> if the path should be read as GeoParquet.
-     */
-    public static boolean isGeoParquet( String path ) {
-        if (path == null) {
-            return false;
-        }
-        String base = stripTypeName(path);
-        String lower = base.toLowerCase();
-        if (lower.endsWith("." + HMConstants.PARQUET)) {
-            return true;
-        }
-        if (lower.startsWith(S3_PREFIX)) {
-            return lower.endsWith("/");
-        }
-        if (isRemote(lower)) {
-            return false;
-        }
-        File folder = new File(base);
-        return folder.isDirectory() && containsParquet(folder, MAX_PARQUET_SEARCH_DEPTH);
-    }
-
-    private static final String S3_PREFIX = "s3://";
-    private static final int MAX_PARQUET_SEARCH_DEPTH = 4;
-    /**
-     * GeoTools 35.2 reads the CRS right only if the geo metadata has none, which means OGC:CRS84.
-     */
-    private static final String GEOPARQUET_CRS84_ONLY = "Only GeoParquet data in lon/lat WGS84 (OGC:CRS84) is supported "
-            + "for now, a projected CRS can't be read. Create the file for example with: "
-            + "ogr2ogr -f Parquet -t_srs OGC:CRS84 -lco SORT_BY_BBOX=YES -lco WRITE_COVERING_BBOX=YES out.parquet in.gpkg.";
-
-    private static boolean isRemote( String lowerPath ) {
-        return lowerPath.startsWith(S3_PREFIX) || lowerPath.startsWith("http://") || lowerPath.startsWith("https://");
-    }
-
-    private static String stripTypeName( String path ) {
-        int index = path.indexOf(HMConstants.DB_TABLE_PATH_SEPARATOR);
-        return index < 0 ? path : path.substring(0, index);
-    }
-
-    private static boolean containsParquet( File folder, int depth ) {
-        File[] children = folder.listFiles();
-        if (children == null) {
-            return false;
-        }
-        for( File child : children ) {
-            if (child.isFile() && child.getName().toLowerCase().endsWith("." + HMConstants.PARQUET)) {
-                return true;
-            }
-        }
-        if (depth > 1) {
-            for( File child : children ) {
-                if (child.isDirectory() && containsParquet(child, depth - 1)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Read GeoParquet through the GeoTools geoparquet datastore (DuckDB based, read-only).
-     *
-     * <p>The returned collection is lazy: filters, and in particular bbox filters on files that
-     * have a covering bbox column, are pushed down to DuckDB.</p>
+     * <p>The returned collection is lazy, so the data is left open: filters, and in particular bbox
+     * filters on files that have a covering bbox column, are pushed down to DuckDB.</p>
      */
     private SimpleFeatureCollection readGeoParquet() throws Exception {
-        String base = stripTypeName(file);
-        String typeName = null;
-        if (file.length() > base.length() + 1) {
-            typeName = file.substring(base.length() + 1).trim();
-            if (typeName.isEmpty()) {
-                typeName = null;
-            }
-        }
-
-        String lower = base.toLowerCase();
-        String uri;
-        if (isRemote(lower)) {
-            uri = base;
-        } else {
-            File localFile = new File(base);
-            checkExistence(localFile);
-            // the datastore needs absolute paths, relative ones fail with "URI is not hierarchical"
-            uri = localFile.getAbsolutePath();
-        }
-
-        Map<String, Object> params = new HashMap<>();
-        params.put("dbtype", "geoparquet");
-        params.put("uri", uri);
-        // else a column named id becomes the feature id and disappears from the attributes
-        params.put(JDBCDataStoreFactory.EXPOSE_PK.key, Boolean.TRUE);
-        if (lower.startsWith(S3_PREFIX)) {
-            // credentials from environment, aws config files, IAM roles or SSO
-            params.put("use_aws_credential_chain", Boolean.TRUE);
-        }
-
-        DataStore store = DataStoreFinder.getDataStore(params);
-        if (store == null) {
-            throw new IOException("Could not open the GeoParquet data: " + base);
-        }
-        String[] typeNames = store.getTypeNames();
-        if (typeName == null) {
-            if (typeNames.length != 1) {
-                store.dispose();
-                throw new ModelsIllegalargumentException("The GeoParquet data contains " + typeNames.length
-                        + " feature types, the one to read needs to be specified in the path after the #. Available are: "
-                        + Arrays.toString(typeNames), this);
-            }
-            typeName = typeNames[0];
-        } else if (!Arrays.asList(typeNames).contains(typeName)) {
-            store.dispose();
-            throw new ModelsIllegalargumentException("The feature type " + typeName
-                    + " does not exist in the GeoParquet data. Available are: " + Arrays.toString(typeNames), this);
-        }
-
-        SimpleFeatureSource fs;
-        ReferencedEnvelope bounds;
+        HMGeoParquet parquet;
         try {
-            fs = store.getFeatureSource(typeName);
-            bounds = fs.getBounds();
-        } catch (Exception e) {
-            // a PROJJSON crs written by GDAL/PROJ fails to parse in GeoTools 35.2
-            store.dispose();
-            throw new ModelsIllegalargumentException(GEOPARQUET_CRS84_ONLY + " Reading failed with: " + e.getMessage(),
-                    this);
+            parquet = HMGeoParquet.open(file);
+        } catch (ModelsIllegalargumentException e) {
+            throw e;
+        } catch (IllegalArgumentException e) {
+            throw new ModelsIllegalargumentException(e.getMessage(), this);
         }
-        if (isOutsideLonLat(bounds)) {
-            // a PROJJSON crs that parses is still reported as EPSG:4326 by GeoTools 35.2
-            store.dispose();
-            throw new ModelsIllegalargumentException(
-                    GEOPARQUET_CRS84_ONLY + " The data bounds are not in lon/lat: " + bounds, this);
-        }
-        SimpleFeatureCollection features = filter != null ? fs.getFeatures(filter) : fs.getFeatures();
-
-        SimpleFeatureType schema = fs.getSchema();
-        List<String> properties = new ArrayList<>();
-        for( AttributeDescriptor descriptor : schema.getAttributeDescriptors() ) {
-            if (!isCoveringBbox(descriptor, schema)) {
-                properties.add(descriptor.getLocalName());
-            }
-        }
-        if (properties.size() == schema.getAttributeCount()) {
-            return features;
-        }
-        // not through a Query with property names: in gt-geoparquet 35.2 the returned features
-        // keep reporting the full schema while carrying only the selected attributes
-        SimpleFeatureType retyped = SimpleFeatureTypeBuilder.retype(schema, properties);
-        return new ReTypingFeatureCollection(features, retyped);
-    }
-
-    private static boolean isOutsideLonLat( ReferencedEnvelope bounds ) {
-        if (bounds == null || bounds.isEmpty()) {
-            return false;
-        }
-        double tol = 1E-6;
-        return bounds.getMinX() < -180 - tol || bounds.getMaxX() > 180 + tol || bounds.getMinY() < -90 - tol
-                || bounds.getMaxY() > 90 + tol;
-    }
-
-    /**
-     * The GeoParquet 1.1 covering bbox column is a struct (xmin, ymin, xmax, ymax) used only to filter.
-     *
-     * <p>It is left out of the features, named <code>bbox</code> or <code>&lt;geometry&gt;_bbox</code> by
-     * the common writers (Overture, GDAL). Bbox filters still use it in the pushed down query.</p>
-     */
-    private static boolean isCoveringBbox( AttributeDescriptor descriptor, SimpleFeatureType schema ) {
-        if (!Struct.class.isAssignableFrom(descriptor.getType().getBinding())) {
-            return false;
-        }
-        String name = descriptor.getLocalName();
-        if (name.equalsIgnoreCase("bbox")) {
-            return true;
-        }
-        GeometryDescriptor geometryDescriptor = schema.getGeometryDescriptor();
-        return geometryDescriptor != null && name.equalsIgnoreCase(geometryDescriptor.getLocalName() + "_bbox");
+        return parquet.read(filter);
     }
 
     /**

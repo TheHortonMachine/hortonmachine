@@ -39,8 +39,8 @@ import gov.nasa.worldwind.layers.Layer;
  * @param table the table in the file or in the database, or the layer of the web service, or
  *          <code>null</code> for single layer files.
  * @param filter the filter of the features shown by the layer, as a SQL WHERE condition for
- *          the database tables and as ECQL for the shapefiles, or <code>null</code> if all are
- *          shown.
+ *          the database tables and as ECQL for the shapefiles and the GeoParquet data, or
+ *          <code>null</code> if all are shown.
  * @param connection the database connection of the table, <code>null</code> for the others.
  * @param service the address of the web service of the layer, <code>null</code> for the others.
  * @param extent the WGS84 lon/lat extent the features were read in, as the map view, for the
@@ -183,6 +183,15 @@ public record LayerSource( File file, String table, String filter, ConnectionDat
      */
     public boolean isShapefile() {
         return extension().equals("shp");
+    }
+
+    /**
+     * @return <code>true</code> for a local GeoParquet file. The remote ones, as STAC assets,
+     *          are web services, whose layers read them through
+     *          {@link org.hortonmachine.nww.layers.defaults.vector.DbTiledFeatureLayer#getGeoParquet()}.
+     */
+    public boolean isGeoParquet() {
+        return extension().equals(HMConstants.PARQUET);
     }
 
     /**

@@ -63,9 +63,11 @@ import org.hortonmachine.dbs.geopackage.FeatureEntry;
 import org.hortonmachine.dbs.geopackage.GeopackageCommonDb;
 import org.hortonmachine.dbs.geopackage.hm.GeopackageDb;
 import org.hortonmachine.dbs.utils.SqlName;
+import org.hortonmachine.gears.io.geoparquet.HMGeoParquet;
 import org.hortonmachine.gears.utils.files.FileUtilities;
 import org.hortonmachine.gears.utils.crs.HMCrsRegistry;
 import org.hortonmachine.nww.gui.NwwDatabaseLoader;
+import org.hortonmachine.nww.layers.defaults.vector.DbTiledFeatureLayer;
 import org.hortonmachine.nww.tools.INwwLayerTool;
 import org.hortonmachine.nww.tools.LayerSource;
 import org.hortonmachine.nww.tools.NwwContext;
@@ -74,9 +76,9 @@ import org.locationtech.jts.geom.Envelope;
 import gov.nasa.worldwind.layers.Layer;
 
 /**
- * The panel of the vector layers read from a shapefile, a geopackage table or a table of a
- * database connection: what the data are, as their geometry type, CRS, number of features, extent
- * and columns, with a filter of the features shown.
+ * The panel of the vector layers read from a shapefile, a geopackage table, a table of a
+ * database connection or GeoParquet data: what the data are, as their geometry type, CRS, number
+ * of features, extent and columns, with a filter of the features shown.
  *
  * @author Andrea Antonello (https://g-ant.eu)
  */
@@ -90,7 +92,20 @@ public class VectorLayerTool implements INwwLayerTool {
     @Override
     public boolean canHandle( Layer layer ) {
         LayerSource source = LayerSource.of(layer);
-        return source != null && (source.isShapefile() || source.isGeopackageTable() || source.isDatabaseTable());
+        return source != null && (source.isShapefile() || source.isGeopackageTable() || source.isDatabaseTable()
+                || geoParquetPath(layer) != null);
+    }
+
+    /**
+     * @return the path or url of the GeoParquet data of a layer, local or remote as the STAC
+     *          assets, <code>null</code> if it is not read from GeoParquet.
+     */
+    private static String geoParquetPath( Layer layer ) {
+        if (layer instanceof DbTiledFeatureLayer && ((DbTiledFeatureLayer) layer).getGeoParquet() != null) {
+            return ((DbTiledFeatureLayer) layer).getGeoParquet().getPath();
+        }
+        LayerSource source = LayerSource.of(layer);
+        return source != null && source.isGeoParquet() ? source.file().getAbsolutePath() : null;
     }
 
     @Override
@@ -100,11 +115,14 @@ public class VectorLayerTool implements INwwLayerTool {
         panel.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
         JLabel reading = new JLabel("Reading " + source.path() + " ...");
         panel.add(reading, BorderLayout.NORTH);
+        String parquetPath = geoParquetPath(layer);
 
         new Thread(() -> {
             try {
                 VectorInfo info;
-                if (source.isDatabaseTable()) {
+                if (parquetPath != null) {
+                    info = readGeoParquet(parquetPath);
+                } else if (source.isDatabaseTable()) {
                     info = readDatabaseTable(source);
                 } else if (source.isGeopackageTable()) {
                     info = readGeopackageTable(source);
@@ -147,6 +165,7 @@ public class VectorLayerTool implements INwwLayerTool {
      */
     private static JPanel filterPanel( NwwContext context, Layer layer, long total, JTextField filterField ) {
         LayerSource source = LayerSource.of(layer);
+        String parquetPath = geoParquetPath(layer);
 
         String hint = source.isGeopackageTable() || source.isDatabaseTable()
                 ? "SQL WHERE condition, e.g.  \"ID\" > 10 AND \"name\" LIKE 'A%'"
@@ -169,7 +188,7 @@ public class VectorLayerTool implements INwwLayerTool {
             new Thread(() -> {
                 try {
                     // counting first also checks the filter, before the layer is rebuilt
-                    long count = where == null ? total : countFeatures(source, where);
+                    long count = where == null ? total : countFeatures(source, parquetPath, where);
                     Layer replacement = context.getLayerLoader().reloadVectorLayer(currentLayer, where);
                     SwingUtilities.invokeLater(() -> {
                         context.replaceLayer(currentLayer, replacement);
@@ -262,7 +281,16 @@ public class VectorLayerTool implements INwwLayerTool {
     /**
      * Count the features that match a filter, which fails if the filter is wrong.
      */
-    private static long countFeatures( LayerSource source, String where ) throws Exception {
+    /**
+     * @param parquetPath the path or url of the GeoParquet data, <code>null</code> for the others.
+     */
+    private static long countFeatures( LayerSource source, String parquetPath, String where ) throws Exception {
+        if (parquetPath != null) {
+            // the matching features are read to be counted, see HMGeoParquet#getCount
+            try (HMGeoParquet parquet = HMGeoParquet.open(parquetPath)) {
+                return parquet.getCount(ECQL.toFilter(where));
+            }
+        }
         if (source.isDatabaseTable()) {
             // in the extent the table was loaded in, as the map view
             try (ASpatialDb db = NwwDatabaseLoader.openDb(source.connection())) {
@@ -289,6 +317,30 @@ public class VectorLayerTool implements INwwLayerTool {
         } finally {
             store.dispose();
         }
+    }
+
+    private static VectorInfo readGeoParquet( String path ) throws Exception {
+        Map<String, String> properties = new LinkedHashMap<>();
+        List<String[]> columns = new ArrayList<>();
+        int count;
+        try (HMGeoParquet parquet = HMGeoParquet.open(path)) {
+            SimpleFeatureType schema = parquet.getSchema();
+            properties.put("GeoParquet", path);
+            properties.put("Feature type", parquet.getTypeName());
+            GeometryDescriptor geometry = schema.getGeometryDescriptor();
+            properties.put("Geometry", geometry == null ? "none" : geometry.getType().getBinding().getSimpleName());
+            properties.put("CRS", crsText(schema.getCoordinateReferenceSystem()));
+            count = parquet.getCount(null);
+            properties.put("Features", String.format(Locale.ROOT, "%,d", count));
+            properties.put("Extent", envelopeText(parquet.getBounds()));
+            for( AttributeDescriptor descriptor : schema.getAttributeDescriptors() ) {
+                if (descriptor instanceof GeometryDescriptor) {
+                    continue;
+                }
+                columns.add(new String[]{descriptor.getLocalName(), descriptor.getType().getBinding().getSimpleName()});
+            }
+        }
+        return new VectorInfo(properties, columns, false, count);
     }
 
     private static VectorInfo readShapefile( File file ) throws Exception {

@@ -97,6 +97,7 @@ import org.hortonmachine.dbs.compat.IHMStatement;
 import org.hortonmachine.dbs.geopackage.GeopackageCommonDb;
 import org.hortonmachine.dbs.geopackage.hm.GeopackageDb;
 import org.hortonmachine.dbs.utils.SqlName;
+import org.hortonmachine.gears.io.geoparquet.HMGeoParquet;
 import org.hortonmachine.gears.spatialite.SpatialDbsImportUtils;
 import org.hortonmachine.gears.utils.SldUtilities;
 import org.hortonmachine.gears.utils.colors.ColorUtilities;
@@ -199,7 +200,8 @@ public class StyleLayerTool implements INwwLayerTool {
     public boolean canHandle( Layer layer ) {
         LayerSource source = LayerSource.of(layer);
         return source != null
-                && (source.isShapefile() || source.isGeopackageTable() || source.isDatabaseTable() || source.isWebService())
+                && (source.isShapefile() || source.isGeopackageTable() || source.isDatabaseTable() || source.isWebService()
+                        || source.isGeoParquet())
                 && (layer instanceof RasterizedFeatureCollectionLayer || layer instanceof DbTiledFeatureLayer
                         || layer instanceof NwwVectorLayer)
                 // the web service layers are styled from their features in memory
@@ -275,6 +277,10 @@ public class StyleLayerTool implements INwwLayerTool {
             if (schema == null) {
                 throw new IllegalArgumentException("the table has no features");
             }
+        } else if (source.isGeoParquet()) {
+            try (HMGeoParquet parquet = HMGeoParquet.open(source.file().getAbsolutePath())) {
+                schema = parquet.getSchema();
+            }
         } else {
             FileDataStore store = FileDataStoreFinder.getDataStore(source.file());
             try {
@@ -345,6 +351,10 @@ public class StyleLayerTool implements INwwLayerTool {
         } else if (source.isWebService()) {
             // the features loaded, the service is not read again
             nullCount = countValues(((NwwFeatureLayer) layer).getFeatureCollection(), field, counts);
+        } else if (source.isGeoParquet()) {
+            try (HMGeoParquet parquet = HMGeoParquet.open(source.file().getAbsolutePath())) {
+                nullCount = countValues(parquet.read(null), field, counts);
+            }
         } else {
             FileDataStore store = FileDataStoreFinder.getDataStore(source.file());
             try {
@@ -1228,10 +1238,10 @@ public class StyleLayerTool implements INwwLayerTool {
                     + "press Reset to use it, or start a new style.</html>");
             JButton editorButton = new JButton("Open in the style editor");
             editorButton.addActionListener(e -> openStyleEditor());
-            if (LocalStyleStore.handles(source)) {
-                // the editor works on the files and geopackage tables
+            if (LocalStyleStore.handles(source) || source.isGeoParquet()) {
+                // the editor works on the files and geopackage tables, not on geoparquet
                 editorButton.setEnabled(false);
-                editorButton.setToolTipText("The style editor can open only files and geopackage tables");
+                editorButton.setToolTipText("The style editor can open only shapefiles and geopackage tables");
             }
             JButton singleButton = new JButton("New single symbol style");
             singleButton.addActionListener(e -> modeCombo.setSelectedItem(SINGLE));

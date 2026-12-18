@@ -34,10 +34,12 @@ import org.geotools.data.simple.SimpleFeatureCollection;
 import org.geotools.data.simple.SimpleFeatureIterator;
 import org.geotools.factory.CommonFactoryFinder;
 import org.geotools.filter.text.cql2.CQL;
+import org.hortonmachine.gears.io.geoparquet.HMGeoParquet;
 import org.hortonmachine.gears.io.vectorreader.OmsVectorReader;
 import org.hortonmachine.gears.libs.exceptions.ModelsIllegalargumentException;
 import org.hortonmachine.gears.utils.crs.HMCrsRegistry;
 import org.junit.Test;
+import org.locationtech.jts.geom.Envelope;
 import org.locationtech.jts.geom.Polygon;
 
 /**
@@ -84,18 +86,42 @@ public class TestGeoParquetReader {
 
     @Test
     public void testIsGeoParquet() throws Exception {
-        assertTrue(OmsVectorReader.isGeoParquet("/data/basins.parquet"));
-        assertTrue(OmsVectorReader.isGeoParquet("/data/basins.PARQUET#basins"));
-        assertTrue(OmsVectorReader.isGeoParquet("https://example.org/data/basins.parquet"));
-        assertTrue(OmsVectorReader.isGeoParquet("s3://bucket/data/basins.parquet"));
-        assertTrue(OmsVectorReader.isGeoParquet("s3://bucket/release/theme=addresses/"));
-        assertTrue(OmsVectorReader.isGeoParquet(fixture().getParent()));
+        assertTrue(HMGeoParquet.isGeoParquet("/data/basins.parquet"));
+        assertTrue(HMGeoParquet.isGeoParquet("/data/basins.PARQUET#basins"));
+        assertTrue(HMGeoParquet.isGeoParquet("https://example.org/data/basins.parquet"));
+        assertTrue(HMGeoParquet.isGeoParquet("s3://bucket/data/basins.parquet"));
+        assertTrue(HMGeoParquet.isGeoParquet("s3://bucket/release/theme=addresses/"));
+        assertTrue(HMGeoParquet.isGeoParquet(fixture().getParent()));
 
-        assertFalse(OmsVectorReader.isGeoParquet("/data/basins.gpkg#basins"));
-        assertFalse(OmsVectorReader.isGeoParquet("/data/basins.shp"));
-        assertFalse(OmsVectorReader.isGeoParquet("https://example.org/data/"));
+        assertFalse(HMGeoParquet.isGeoParquet("/data/basins.gpkg#basins"));
+        assertFalse(HMGeoParquet.isGeoParquet("/data/basins.shp"));
+        assertFalse(HMGeoParquet.isGeoParquet("https://example.org/data/"));
         // folder without parquet files
-        assertFalse(OmsVectorReader.isGeoParquet(new File(fixture().getParentFile().getParentFile(), "asc").getAbsolutePath()));
+        assertFalse(HMGeoParquet.isGeoParquet(new File(fixture().getParentFile().getParentFile(), "asc").getAbsolutePath()));
+    }
+
+    @Test
+    public void testOpenAndQuery() throws Exception {
+        try (HMGeoParquet parquet = HMGeoParquet.open(fixture().getAbsolutePath())) {
+            assertEquals("grid_crs84", parquet.getTypeName());
+            assertNull(parquet.getSchema().getDescriptor("geometry_bbox"));
+            assertEquals(4, parquet.getSchema().getAttributeCount());
+            assertEquals(11.0, parquet.getBounds().getMinX(), 1E-9);
+            assertEquals(46.01, parquet.getBounds().getMaxY(), 1E-9);
+            assertEquals(100, parquet.getCount(null));
+
+            // the same extent as the bbox filter test, through the helper of the open data
+            Filter bbox = parquet.bboxFilter(new Envelope(11.0015, 11.0035, 46.0015, 46.0025));
+            assertEquals(6, parquet.getCount(bbox));
+            SimpleFeatureCollection fc = parquet.read(bbox);
+            assertNull(fc.getSchema().getDescriptor("geometry_bbox"));
+            assertEquals(Set.of("cell_1_1", "cell_1_2", "cell_1_3", "cell_2_1", "cell_2_2", "cell_2_3"), names(fc));
+            // read again, the data stays open
+            assertEquals(6, names(parquet.read(bbox)).size());
+            // limited, as for the budget of a tile
+            assertEquals(4, names(parquet.read(bbox, 4)).size());
+            assertEquals(6, names(parquet.read(bbox, 7)).size());
+        }
     }
 
     @Test

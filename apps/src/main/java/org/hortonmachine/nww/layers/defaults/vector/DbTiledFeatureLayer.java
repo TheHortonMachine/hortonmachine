@@ -32,16 +32,22 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import javax.imageio.ImageIO;
 
 import org.geotools.api.feature.simple.SimpleFeature;
 import org.geotools.api.feature.simple.SimpleFeatureType;
+import org.geotools.api.filter.Filter;
+import org.geotools.api.filter.FilterFactory;
 import org.geotools.api.referencing.crs.CoordinateReferenceSystem;
 import org.geotools.api.style.Style;
+import org.geotools.data.collection.ListFeatureCollection;
 import org.geotools.data.simple.SimpleFeatureCollection;
 import org.geotools.data.simple.SimpleFeatureIterator;
+import org.geotools.factory.CommonFactoryFinder;
 import org.geotools.feature.collection.BaseSimpleFeatureCollection;
+import org.geotools.filter.text.ecql.ECQL;
 import org.geotools.feature.simple.SimpleFeatureTypeBuilder;
 import org.geotools.geometry.jts.ReferencedEnvelope;
 import org.geotools.map.FeatureLayer;
@@ -56,6 +62,7 @@ import org.hortonmachine.dbs.compat.IHMStatement;
 import org.hortonmachine.dbs.geopackage.FeatureEntry;
 import org.hortonmachine.dbs.geopackage.GeopackageCommonDb;
 import org.hortonmachine.dbs.utils.SqlName;
+import org.hortonmachine.gears.io.geoparquet.HMGeoParquet;
 import org.hortonmachine.gears.spatialite.SpatialDbsImportUtils;
 import org.hortonmachine.gears.utils.crs.HMCrsRegistry;
 import org.hortonmachine.gears.utils.crs.HMCrsTransformer;
@@ -94,6 +101,11 @@ import gov.nasa.worldwind.util.TileUrlBuilder;
  * <p>The layer keeps the database open, and closes it when disposed. The queries of the tiles,
  * which are drawn by more threads, are serialized on the database.</p>
  *
+ * <p>The layer reads also GeoParquet data, local or remote, through {@link HMGeoParquet}: each tile
+ * is a bbox query, which DuckDB answers reading only the row groups that can match. The tiles are
+ * limited by the number of features only, read up to one over the maximum, and are read in
+ * parallel. The filter of the features is ECQL instead of SQL.</p>
+ *
  * @author Andrea Antonello (https://g-ant.eu)
  */
 public class DbTiledFeatureLayer extends BasicMercatorTiledImageLayer implements NwwLayer, NwwFeatureLayer {
@@ -121,9 +133,10 @@ public class DbTiledFeatureLayer extends BasicMercatorTiledImageLayer implements
     private static final int ENVELOPE_DENSIFICATION_POINTS = 10;
     /** Makes the cache folders of the layers created in the same millisecond different. */
     private static final AtomicInteger LAYER_COUNTER = new AtomicInteger();
+    private static final FilterFactory FF = CommonFactoryFinder.getFilterFactory();
 
     private final String layerName;
-    private final TableSource source;
+    private final TileSource source;
     private final Coordinate centre;
 
     /**
@@ -138,7 +151,19 @@ public class DbTiledFeatureLayer extends BasicMercatorTiledImageLayer implements
         this(title, new TableSource(db, table, where, style));
     }
 
-    private DbTiledFeatureLayer( String title, TableSource source ) throws Exception {
+    /**
+     * @param title the name of the layer.
+     * @param parquet the open GeoParquet data, owned by the layer from now on, which closes it when
+     *          disposed.
+     * @param where an ECQL condition of the features drawn, <code>null</code> for all.
+     * @param style the style the features are drawn with.
+     * @throws Exception if the data can't be read or the condition is not valid ECQL.
+     */
+    public DbTiledFeatureLayer( String title, HMGeoParquet parquet, String where, Style style ) throws Exception {
+        this(title, new GeoParquetSource(parquet, where, style));
+    }
+
+    private DbTiledFeatureLayer( String title, TileSource source ) throws Exception {
         super(makeLevels(title, source));
         this.layerName = title;
         this.source = source;
@@ -176,21 +201,29 @@ public class DbTiledFeatureLayer extends BasicMercatorTiledImageLayer implements
     }
 
     /**
-     * @return the database the layer reads from.
+     * @return the database the layer reads from, <code>null</code> for GeoParquet data.
      */
     public ASpatialDb getDb() {
-        return source.db;
+        return source instanceof TableSource ? ((TableSource) source).db : null;
     }
 
     /**
-     * @return the table the layer reads from.
+     * @return the table the layer reads from, <code>null</code> for GeoParquet data.
      */
     public SqlName getTable() {
-        return source.table;
+        return source instanceof TableSource ? ((TableSource) source).table : null;
     }
 
     /**
-     * @return the SQL WHERE condition of the features drawn, <code>null</code> for all.
+     * @return the GeoParquet data the layer reads from, <code>null</code> for a database table.
+     */
+    public HMGeoParquet getGeoParquet() {
+        return source instanceof GeoParquetSource ? ((GeoParquetSource) source).parquet : null;
+    }
+
+    /**
+     * @return the condition of the features drawn, SQL for the database tables and ECQL for the
+     *          GeoParquet data, <code>null</code> for all.
      */
     public String getWhere() {
         return source.where;
@@ -280,7 +313,7 @@ public class DbTiledFeatureLayer extends BasicMercatorTiledImageLayer implements
         return source.extentLL;
     }
 
-    private static LevelSet makeLevels( String title, TableSource source ) throws MalformedURLException {
+    private static LevelSet makeLevels( String title, TileSource source ) throws MalformedURLException {
         AVList params = new AVListImpl();
         int tileSize = TILESIZE;
 
@@ -374,36 +407,229 @@ public class DbTiledFeatureLayer extends BasicMercatorTiledImageLayer implements
     }
 
     /**
+     * The data read by a layer, also by the threads drawing its tiles.
+     */
+    private static abstract class TileSource {
+        /** The condition of the features drawn, <code>null</code> for all. */
+        protected final String where;
+        protected final Style style;
+        /** The extent of the data in WGS84 lon/lat, <code>null</code> if unknown. */
+        protected ReferencedEnvelope extentLL;
+        /** The type of the features in WGS84 lon/lat, <code>null</code> for empty data. */
+        protected SimpleFeatureType typeLL;
+        protected volatile int maxTileFeatures = DEFAULT_MAX_TILE_FEATURES;
+        /** Set when the layer is disposed and the data closed. */
+        protected volatile boolean closed = false;
+
+        TileSource( String where, Style style ) {
+            this.where = where == null || where.isBlank() ? null : where.trim();
+            this.style = style;
+        }
+
+        /**
+         * Close the data, once the queries running, if any, are done: the tiles requested later
+         * are not drawn.
+         */
+        abstract void close();
+
+        /**
+         * Read the features in an extent, in WGS84 lon/lat.
+         *
+         * @param envelopeLL the extent in WGS84 lon/lat, <code>null</code> for all.
+         * @param checked <code>true</code> to refuse to read more than {@link #MAX_READ_FEATURES}
+         *          features, or for the geopackages {@link #MAX_READ_BYTES} bytes of geometries.
+         * @return the features, without type if there are none.
+         * @throws IllegalStateException if the features are too many or too big.
+         */
+        abstract SimpleFeatureCollection readLL( Envelope envelopeLL, boolean checked ) throws Exception;
+
+        /**
+         * Read the features to draw a tile.
+         *
+         * @param readLL the extent to read, in WGS84 lon/lat.
+         * @return the features, in any CRS, or <code>null</code> if they are too many or too big
+         *          to be drawn.
+         */
+        abstract SimpleFeatureCollection readTile( Envelope readLL ) throws Exception;
+
+        /**
+         * Draw a tile.
+         *
+         * @param tileLL the extent of the tile, in WGS84 lon/lat.
+         * @param tileSize the size of the tile, in pixels.
+         * @param title the name of the layer, for the hint to zoom in.
+         * @return the image of the tile.
+         */
+        BufferedImage drawTile( Envelope tileLL, int tileSize, String title ) throws Exception {
+            BufferedImage image = new BufferedImage(tileSize, tileSize, BufferedImage.TYPE_INT_ARGB);
+            if (extentLL != null && !extentLL.intersects(tileLL)) {
+                // a transparent tile
+                return image;
+            }
+            double buffer = tileLL.getWidth() * READ_BUFFER_PIXELS / tileSize;
+            Envelope readLL = new Envelope(tileLL);
+            readLL.expandBy(buffer, tileLL.getHeight() * READ_BUFFER_PIXELS / tileSize);
+            // the queries don't go over the poles and the antimeridian
+            readLL = readLL.intersection(new Envelope(-180, 180, -90, 90));
+
+            SimpleFeatureCollection fc = readTile(readLL);
+            if (fc == null) {
+                drawZoomInHint(image, title);
+                return image;
+            }
+            if (fc.getSchema() == null || fc.isEmpty()) {
+                return image;
+            }
+
+            Graphics2D gr = image.createGraphics();
+            MapContent mapContent = new MapContent();
+            try {
+                gr.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                // in the CRS of the data: the renderer reprojects
+                mapContent.addLayer(new FeatureLayer(fc, style));
+                StreamingRenderer renderer = new StreamingRenderer();
+                renderer.setMapContent(mapContent);
+                renderer.paint(gr, new Rectangle(0, 0, tileSize, tileSize),
+                        new ReferencedEnvelope(tileLL.getMinX(), tileLL.getMaxX(), tileLL.getMinY(), tileLL.getMaxY(),
+                                DefaultGeographicCRS.WGS84));
+            } finally {
+                mapContent.dispose();
+                gr.dispose();
+            }
+            return image;
+        }
+
+        private static void drawZoomInHint( BufferedImage image, String title ) {
+            int size = image.getWidth();
+            Graphics2D gr = image.createGraphics();
+            try {
+                gr.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                gr.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                gr.setColor(new Color(128, 128, 128, 40));
+                gr.fillRect(0, 0, size, size);
+                gr.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
+                FontMetrics metrics = gr.getFontMetrics();
+                String[] lines = {title, "too much data here, zoom in"};
+                int y = size / 2 - metrics.getHeight() / 2;
+                for( String line : lines ) {
+                    int x = (size - metrics.stringWidth(line)) / 2;
+                    gr.setColor(new Color(255, 255, 255, 200));
+                    gr.drawString(line, x + 1, y + 1);
+                    gr.setColor(new Color(60, 60, 60, 220));
+                    gr.drawString(line, x, y);
+                    y += metrics.getHeight();
+                }
+            } finally {
+                gr.dispose();
+            }
+        }
+    }
+
+    /**
+     * GeoParquet data read by a layer. The queries run in parallel, the closing waits for them.
+     */
+    private static class GeoParquetSource extends TileSource {
+        private final HMGeoParquet parquet;
+        /** The condition of {@link #where}, {@link Filter#INCLUDE} for all. */
+        private final Filter whereFilter;
+        private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+
+        GeoParquetSource( HMGeoParquet parquet, String where, Style style ) throws Exception {
+            super(where, style);
+            this.parquet = parquet;
+            whereFilter = this.where != null ? ECQL.toFilter(this.where) : Filter.INCLUDE;
+            // GeoParquet is read only in lon/lat, see HMGeoParquet
+            extentLL = parquet.getBounds() != null && !parquet.getBounds().isEmpty()
+                    ? new ReferencedEnvelope(parquet.getBounds(), DefaultGeographicCRS.WGS84)
+                    : null;
+            typeLL = parquet.getSchema();
+        }
+
+        @Override
+        void close() {
+            lock.writeLock().lock();
+            try {
+                if (closed) {
+                    return;
+                }
+                closed = true;
+                parquet.close();
+            } catch (Exception e) {
+                e.printStackTrace();
+            } finally {
+                lock.writeLock().unlock();
+            }
+        }
+
+        private Filter filter( Envelope envelopeLL ) {
+            if (envelopeLL == null) {
+                return whereFilter;
+            }
+            Filter bbox = parquet.bboxFilter(envelopeLL);
+            return whereFilter == Filter.INCLUDE ? bbox : FF.and(bbox, whereFilter);
+        }
+
+        /**
+         * @return the features read, in memory, up to one over the maximum.
+         */
+        private SimpleFeatureCollection readList( Envelope envelopeLL, int maxFeatures ) throws Exception {
+            lock.readLock().lock();
+            try {
+                if (closed) {
+                    throw new LayerClosedException();
+                }
+                SimpleFeatureCollection fc = parquet.read(filter(envelopeLL), maxFeatures + 1);
+                List<SimpleFeature> features = new ArrayList<>();
+                try (SimpleFeatureIterator iterator = fc.features()) {
+                    while( iterator.hasNext() ) {
+                        features.add(iterator.next());
+                    }
+                }
+                return new ListFeatureCollection(parquet.getSchema(), features);
+            } finally {
+                lock.readLock().unlock();
+            }
+        }
+
+        @Override
+        SimpleFeatureCollection readLL( Envelope envelopeLL, boolean checked ) throws Exception {
+            SimpleFeatureCollection fc = readList(envelopeLL, MAX_READ_FEATURES);
+            if (checked && fc.size() > MAX_READ_FEATURES) {
+                throw new IllegalStateException("More than " + MAX_READ_FEATURES + " features of " + parquet.getTypeName()
+                        + (envelopeLL != null ? " in the area" : "") + ": too many to read at once, zoom in or filter the layer.");
+            }
+            return fc;
+        }
+
+        @Override
+        SimpleFeatureCollection readTile( Envelope readLL ) throws Exception {
+            int max = maxTileFeatures;
+            SimpleFeatureCollection fc = readList(readLL, max);
+            return fc.size() > max ? null : fc;
+        }
+    }
+
+    /**
      * The table read by a layer, also by the threads drawing its tiles.
      */
-    private static class TableSource {
+    private static class TableSource extends TileSource {
         private final ASpatialDb db;
         private final SqlName table;
-        private final String where;
-        private final Style style;
         /** The srid of the table, -1 if unknown. */
         private final int srid;
         /** The CRS of the table, <code>null</code> if unknown. */
         private final CoordinateReferenceSystem crs;
-        /** The extent of the table in WGS84 lon/lat, <code>null</code> if unknown. */
-        private final ReferencedEnvelope extentLL;
-        /** The type of the features in WGS84 lon/lat, <code>null</code> for an empty table. */
-        private final SimpleFeatureType typeLL;
         /** The rtree of a geopackage table, to count the features quickly, else <code>null</code>. */
         private final String rtreeName;
         /** The primary key of a geopackage table with rtree, else <code>null</code>. */
         private final String pkName;
         /** The geometry column. */
         private final String geometryColumnName;
-        private volatile int maxTileFeatures = DEFAULT_MAX_TILE_FEATURES;
-        /** Set when the layer is disposed and the database closed. */
-        private volatile boolean closed = false;
 
         TableSource( ASpatialDb db, SqlName table, String where, Style style ) throws Exception {
+            super(where, style);
             this.db = db;
             this.table = table;
-            this.where = where == null || where.isBlank() ? null : where.trim();
-            this.style = style;
 
             GeometryColumn geometryColumn = db.getGeometryColumnsForTable(table);
             if (geometryColumn == null) {
@@ -624,7 +850,8 @@ public class DbTiledFeatureLayer extends BasicMercatorTiledImageLayer implements
         /**
          * Read the features in an extent, as {@link #read(Envelope, boolean)}, in WGS84 lon/lat.
          */
-        private SimpleFeatureCollection readLL( Envelope envelopeLL, boolean checked ) throws Exception {
+        @Override
+        SimpleFeatureCollection readLL( Envelope envelopeLL, boolean checked ) throws Exception {
             SimpleFeatureCollection fc = read(envelopeLL, checked);
             if (fc.getSchema() != null && !isLL()) {
                 fc = new HMCrsTransformer(crs, NwwUtilities.GPS_CRS).transform(fc);
@@ -632,76 +859,12 @@ public class DbTiledFeatureLayer extends BasicMercatorTiledImageLayer implements
             return fc;
         }
 
-        /**
-         * Draw a tile.
-         *
-         * @param tileLL the extent of the tile, in WGS84 lon/lat.
-         * @param tileSize the size of the tile, in pixels.
-         * @param title the name of the layer, for the hint to zoom in.
-         * @return the image of the tile.
-         */
-        BufferedImage drawTile( Envelope tileLL, int tileSize, String title ) throws Exception {
-            BufferedImage image = new BufferedImage(tileSize, tileSize, BufferedImage.TYPE_INT_ARGB);
-            if (extentLL != null && !extentLL.intersects(tileLL)) {
-                // a transparent tile
-                return image;
-            }
-            double buffer = tileLL.getWidth() * READ_BUFFER_PIXELS / tileSize;
-            Envelope readLL = new Envelope(tileLL);
-            readLL.expandBy(buffer, tileLL.getHeight() * READ_BUFFER_PIXELS / tileSize);
-            // the queries don't go over the poles and the antimeridian
-            readLL = readLL.intersection(new Envelope(-180, 180, -90, 90));
-
+        @Override
+        SimpleFeatureCollection readTile( Envelope readLL ) throws Exception {
             if (isOverBudget(toTable(readLL), maxTileFeatures, DEFAULT_MAX_TILE_BYTES)) {
-                drawZoomInHint(image, title);
-                return image;
+                return null;
             }
-            SimpleFeatureCollection fc = read(readLL, false);
-            if (fc.getSchema() == null || fc.isEmpty()) {
-                return image;
-            }
-
-            Graphics2D gr = image.createGraphics();
-            MapContent mapContent = new MapContent();
-            try {
-                gr.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                // in the CRS of the table: the renderer reprojects
-                mapContent.addLayer(new FeatureLayer(fc, style));
-                StreamingRenderer renderer = new StreamingRenderer();
-                renderer.setMapContent(mapContent);
-                renderer.paint(gr, new Rectangle(0, 0, tileSize, tileSize),
-                        new ReferencedEnvelope(tileLL.getMinX(), tileLL.getMaxX(), tileLL.getMinY(), tileLL.getMaxY(),
-                                DefaultGeographicCRS.WGS84));
-            } finally {
-                mapContent.dispose();
-                gr.dispose();
-            }
-            return image;
-        }
-
-        private static void drawZoomInHint( BufferedImage image, String title ) {
-            int size = image.getWidth();
-            Graphics2D gr = image.createGraphics();
-            try {
-                gr.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                gr.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-                gr.setColor(new Color(128, 128, 128, 40));
-                gr.fillRect(0, 0, size, size);
-                gr.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
-                FontMetrics metrics = gr.getFontMetrics();
-                String[] lines = {title, "too much data here, zoom in"};
-                int y = size / 2 - metrics.getHeight() / 2;
-                for( String line : lines ) {
-                    int x = (size - metrics.stringWidth(line)) / 2;
-                    gr.setColor(new Color(255, 255, 255, 200));
-                    gr.drawString(line, x + 1, y + 1);
-                    gr.setColor(new Color(60, 60, 60, 220));
-                    gr.drawString(line, x, y);
-                    y += metrics.getHeight();
-                }
-            } finally {
-                gr.dispose();
-            }
+            return read(readLL, false);
         }
     }
 
@@ -711,9 +874,9 @@ public class DbTiledFeatureLayer extends BasicMercatorTiledImageLayer implements
      * {@link DbTiledFeatureLayer#MAX_READ_FEATURES}.
      */
     private static class TableFeatureCollection extends BaseSimpleFeatureCollection {
-        private final TableSource source;
+        private final TileSource source;
 
-        TableFeatureCollection( TableSource source ) {
+        TableFeatureCollection( TileSource source ) {
             super(source.typeLL);
             this.source = source;
         }

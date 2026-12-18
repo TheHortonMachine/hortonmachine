@@ -6,6 +6,7 @@ import java.util.List;
 import org.hortonmachine.gears.io.stac.HMStacAsset;
 import org.hortonmachine.gears.io.stac.assets.handlers.AsciiGridHandler;
 import org.hortonmachine.gears.io.stac.assets.handlers.CsvfileHandler;
+import org.hortonmachine.gears.io.stac.assets.handlers.GeoParquetHandler;
 import org.hortonmachine.gears.io.stac.assets.handlers.GeojsonHandler;
 import org.hortonmachine.gears.io.stac.assets.handlers.GeopackageVectorHandler;
 import org.hortonmachine.gears.io.stac.assets.handlers.GeotiffHandler;
@@ -23,6 +24,7 @@ public final class HMStacAssetHandlers {
         HANDLERS.add(GeotiffHandler.class);
         HANDLERS.add(AsciiGridHandler.class);
         HANDLERS.add(GeojsonHandler.class);
+        HANDLERS.add(GeoParquetHandler.class);
         HANDLERS.add(ShapefileHandler.class);
         HANDLERS.add(CsvfileHandler.class);
         HANDLERS.add(NetcdfHandler.class);

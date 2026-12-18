@@ -150,6 +150,7 @@ import org.hortonmachine.gears.io.stac.PlanetaryComputerMicrosoft;
 import org.hortonmachine.gears.io.stac.assets.IHMStacAssetHandler;
 import org.hortonmachine.gears.io.stac.assets.IHMStacAssetRasterHandler;
 import org.hortonmachine.gears.io.stac.assets.handlers.CsvfileHandler;
+import org.hortonmachine.gears.io.stac.assets.handlers.GeoParquetHandler;
 import org.hortonmachine.gears.io.stac.assets.handlers.GeojsonHandler;
 import org.hortonmachine.gears.io.stac.assets.handlers.GeopackageVectorHandler;
 import org.hortonmachine.gears.io.stac.assets.handlers.NetcdfHandler;
@@ -2872,12 +2873,12 @@ public class StacBrowser extends JPanel implements IOnCloseListener {
     }
 
     /**
-     * @return true for the assets HM reads as features (geopackage, geojson, shapefile).
+     * @return true for the assets HM reads as features (geopackage, geojson, shapefile, geoparquet).
      */
     private static boolean isVectorAsset( HMStacAsset asset ) {
         IHMStacAssetHandler handler = asset.isValid() ? asset.getHandler() : null;
         return handler instanceof GeopackageVectorHandler || handler instanceof GeojsonHandler
-                || handler instanceof ShapefileHandler;
+                || handler instanceof ShapefileHandler || handler instanceof GeoParquetHandler;
     }
 
     private static boolean isCsvAsset( HMStacAsset asset ) {
