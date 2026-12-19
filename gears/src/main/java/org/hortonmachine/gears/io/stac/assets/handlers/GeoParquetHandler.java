@@ -29,6 +29,8 @@ import org.hortonmachine.gears.io.geoparquet.HMGeoParquet;
 import org.hortonmachine.gears.io.stac.HMStacAsset;
 import org.hortonmachine.gears.io.stac.HMStacUtils;
 import org.hortonmachine.gears.io.stac.assets.IHMStacAssetHandler;
+import org.hortonmachine.gears.io.stac.auth.HMS3Authentication;
+import org.hortonmachine.gears.io.stac.auth.HMS3Location;
 import org.hortonmachine.gears.io.stac.auth.HMStacAccess;
 import org.hortonmachine.gears.libs.monitor.IHMProgressMonitor;
 
@@ -37,11 +39,9 @@ import org.hortonmachine.gears.libs.monitor.IHMProgressMonitor;
  *
  * <p>Differently from the other vector handlers, the assets are read in place where possible, without
  * downloading them: DuckDB reads only the parts of the file it needs through range requests, as the row
- * groups matching a bbox filter. This is possible for the http(s) and local assets and for the s3 objects of
- * public buckets, read through their https address. The assets that need authentication are downloaded
- * first.</p>
- *
- * <p>Only GeoParquet in lon/lat WGS84 (OGC:CRS84) is supported for now, see {@link HMGeoParquet}.</p>
+ * groups matching a bbox filter. This is possible for the http(s) and local assets, for the s3 objects of
+ * public buckets, read through their https address, and for the objects covered by S3 credentials, which
+ * DuckDB reads with them. The assets that need other authentication are downloaded first.</p>
  *
  * @author Andrea Antonello (https://g-ant.eu)
  */
@@ -97,10 +97,9 @@ public class GeoParquetHandler implements IHMStacAssetHandler {
     }
 
     /**
-     * @return the address the asset can be read from in place, as a local path or an http(s) url, or
-     *          <code>null</code> if it needs authentication and has to be downloaded.
+     * @return the address of the object, without fragment, <code>null</code> if none.
      */
-    public String getStreamingUrl() {
+    private String cleanHref() {
         String href = assetUrl;
         if (href == null || href.isBlank()) {
             return null;
@@ -111,9 +110,44 @@ public class GeoParquetHandler implements IHMStacAssetHandler {
         if (fragment >= 0) {
             href = href.substring(0, fragment);
         }
+        return href;
+    }
+
+    /**
+     * @return the S3 credentials DuckDB can read the asset with in place, <code>null</code> if the asset
+     *          needs none or other authentication.
+     */
+    private HMS3Authentication s3Authentication( String href ) {
+        HMStacAccess access = asset.getAccess();
+        if (href == null || access == null || !(access.getAuthentication(href) instanceof HMS3Authentication)) {
+            return null;
+        }
+        HMS3Authentication s3 = (HMS3Authentication) access.getAuthentication(href);
+        // the endpoint declared only by the asset, not by the credentials, is not passed to DuckDB
+        if (s3.parseLocation(href) == null || (s3.getEndpoint() == null && asset.getStorageEndpoint() != null)) {
+            return null;
+        }
+        return s3;
+    }
+
+    /**
+     * @return the address the asset can be read from in place: a local path, an http(s) url, or for the
+     *          objects covered by S3 credentials their s3 address, read with the credentials. <code>null</code>
+     *          if it needs other authentication and has to be downloaded.
+     */
+    public String getStreamingUrl() {
+        String href = cleanHref();
+        if (href == null) {
+            return null;
+        }
         HMStacAccess access = asset.getAccess();
         if (access != null && access.isAuthenticated(href)) {
-            return null;
+            HMS3Authentication s3 = s3Authentication(href);
+            if (s3 == null) {
+                return null;
+            }
+            HMS3Location location = s3.parseLocation(href);
+            return "s3://" + location.getBucket() + "/" + location.getKey();
         }
         if (HMStacAccess.isS3Scheme(href)) {
             // public buckets, through their https address
@@ -133,16 +167,28 @@ public class GeoParquetHandler implements IHMStacAssetHandler {
      *
      * @param monitor the progress monitor of the download.
      * @return the open data, to be closed after use.
-     * @throws IllegalArgumentException if the data is not in OGC:CRS84.
+     * @throws IllegalArgumentException if the data isn't readable GeoParquet.
      * @throws Exception if the asset can't be read.
      */
     public HMGeoParquet open( IHMProgressMonitor monitor ) throws Exception {
         checkSupported();
         String url = getStreamingUrl();
         if (url == null) {
-            url = download(monitor).getAbsolutePath();
+            return HMGeoParquet.open(download(monitor).getAbsolutePath());
         }
-        return HMGeoParquet.open(url);
+        HMS3Authentication s3 = s3Authentication(cleanHref());
+        try {
+            return HMGeoParquet.open(url, s3);
+        } catch (IOException e) {
+            if (s3 == null) {
+                throw e;
+            }
+            // DuckDB couldn't use the credentials (as for an unusual endpoint): read a copy
+            if (monitor != null) {
+                monitor.message("Unable to read the GeoParquet asset in place, downloading it: " + e.getMessage());
+            }
+            return HMGeoParquet.open(download(monitor).getAbsolutePath());
+        }
     }
 
     private File download( IHMProgressMonitor monitor ) throws Exception {

@@ -93,19 +93,29 @@ public class VectorLayerTool implements INwwLayerTool {
     public boolean canHandle( Layer layer ) {
         LayerSource source = LayerSource.of(layer);
         return source != null && (source.isShapefile() || source.isGeopackageTable() || source.isDatabaseTable()
-                || geoParquetPath(layer) != null);
+                || isGeoParquet(layer));
     }
 
     /**
-     * @return the path or url of the GeoParquet data of a layer, local or remote as the STAC
-     *          assets, <code>null</code> if it is not read from GeoParquet.
+     * @return <code>true</code> if the layer is read from GeoParquet, local or remote as the STAC assets.
      */
-    private static String geoParquetPath( Layer layer ) {
+    private static boolean isGeoParquet( Layer layer ) {
         if (layer instanceof DbTiledFeatureLayer && ((DbTiledFeatureLayer) layer).getGeoParquet() != null) {
-            return ((DbTiledFeatureLayer) layer).getGeoParquet().getPath();
+            return true;
         }
         LayerSource source = LayerSource.of(layer);
-        return source != null && source.isGeoParquet() ? source.file().getAbsolutePath() : null;
+        return source != null && source.isGeoParquet();
+    }
+
+    /**
+     * @return the GeoParquet data of a layer opened again, with the credentials of the remote data, to be closed
+     *          after use.
+     */
+    private static HMGeoParquet openGeoParquet( Layer layer ) throws Exception {
+        if (layer instanceof DbTiledFeatureLayer && ((DbTiledFeatureLayer) layer).getGeoParquet() != null) {
+            return ((DbTiledFeatureLayer) layer).getGeoParquet().reopen();
+        }
+        return HMGeoParquet.open(LayerSource.of(layer).file().getAbsolutePath());
     }
 
     @Override
@@ -115,13 +125,13 @@ public class VectorLayerTool implements INwwLayerTool {
         panel.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
         JLabel reading = new JLabel("Reading " + source.path() + " ...");
         panel.add(reading, BorderLayout.NORTH);
-        String parquetPath = geoParquetPath(layer);
+        boolean parquet = isGeoParquet(layer);
 
         new Thread(() -> {
             try {
                 VectorInfo info;
-                if (parquetPath != null) {
-                    info = readGeoParquet(parquetPath);
+                if (parquet) {
+                    info = readGeoParquet(layer);
                 } else if (source.isDatabaseTable()) {
                     info = readDatabaseTable(source);
                 } else if (source.isGeopackageTable()) {
@@ -165,7 +175,7 @@ public class VectorLayerTool implements INwwLayerTool {
      */
     private static JPanel filterPanel( NwwContext context, Layer layer, long total, JTextField filterField ) {
         LayerSource source = LayerSource.of(layer);
-        String parquetPath = geoParquetPath(layer);
+        boolean parquet = isGeoParquet(layer);
 
         String hint = source.isGeopackageTable() || source.isDatabaseTable()
                 ? "SQL WHERE condition, e.g.  \"ID\" > 10 AND \"name\" LIKE 'A%'"
@@ -188,7 +198,7 @@ public class VectorLayerTool implements INwwLayerTool {
             new Thread(() -> {
                 try {
                     // counting first also checks the filter, before the layer is rebuilt
-                    long count = where == null ? total : countFeatures(source, parquetPath, where);
+                    long count = where == null ? total : countFeatures(source, parquet ? currentLayer : null, where);
                     Layer replacement = context.getLayerLoader().reloadVectorLayer(currentLayer, where);
                     SwingUtilities.invokeLater(() -> {
                         context.replaceLayer(currentLayer, replacement);
@@ -280,14 +290,13 @@ public class VectorLayerTool implements INwwLayerTool {
 
     /**
      * Count the features that match a filter, which fails if the filter is wrong.
+     *
+     * @param parquetLayer the layer, if read from GeoParquet, <code>null</code> for the others.
      */
-    /**
-     * @param parquetPath the path or url of the GeoParquet data, <code>null</code> for the others.
-     */
-    private static long countFeatures( LayerSource source, String parquetPath, String where ) throws Exception {
-        if (parquetPath != null) {
-            // the matching features are read to be counted, see HMGeoParquet#getCount
-            try (HMGeoParquet parquet = HMGeoParquet.open(parquetPath)) {
+    private static long countFeatures( LayerSource source, Layer parquetLayer, String where ) throws Exception {
+        if (parquetLayer != null) {
+            // counted by DuckDB, or read and counted for the filters it can't evaluate, see HMGeoParquet#getCount
+            try (HMGeoParquet parquet = openGeoParquet(parquetLayer)) {
                 return parquet.getCount(ECQL.toFilter(where));
             }
         }
@@ -319,13 +328,13 @@ public class VectorLayerTool implements INwwLayerTool {
         }
     }
 
-    private static VectorInfo readGeoParquet( String path ) throws Exception {
+    private static VectorInfo readGeoParquet( Layer layer ) throws Exception {
         Map<String, String> properties = new LinkedHashMap<>();
         List<String[]> columns = new ArrayList<>();
         int count;
-        try (HMGeoParquet parquet = HMGeoParquet.open(path)) {
+        try (HMGeoParquet parquet = openGeoParquet(layer)) {
             SimpleFeatureType schema = parquet.getSchema();
-            properties.put("GeoParquet", path);
+            properties.put("GeoParquet", parquet.getPath());
             properties.put("Feature type", parquet.getTypeName());
             GeometryDescriptor geometry = schema.getGeometryDescriptor();
             properties.put("Geometry", geometry == null ? "none" : geometry.getType().getBinding().getSimpleName());

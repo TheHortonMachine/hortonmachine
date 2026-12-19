@@ -20,6 +20,7 @@ import java.util.function.Consumer;
 import javax.swing.JFrame;
 import javax.swing.JPanel;
 import javax.swing.JSplitPane;
+import javax.swing.SwingUtilities;
 
 import org.hortonmachine.dbs.log.Logger;
 import org.hortonmachine.gears.utils.crs.HMCrsRegistry;
@@ -168,7 +169,10 @@ public class SimpleNwwViewer {
                 if (lastDividerLocation > 0) {
                     split.setDividerLocation(lastDividerLocation);
                 } else {
-                    split.resetToPreferredSizes();
+                    // the first time with the preferred width of the side: the divider is still
+                    // where the hidden side left it, at the border, and the preferred sizes of
+                    // the split are not enough to move it from there
+                    SwingUtilities.invokeLater(this::placeAtPreferredWidth);
                 }
             } else {
                 if (split.isShowing()) {
@@ -179,6 +183,21 @@ public class SimpleNwwViewer {
             }
             split.revalidate();
             split.repaint();
+        }
+
+        /** Give the side its preferred width, leaving the other side at least its minimum one. */
+        private void placeAtPreferredWidth() {
+            int width = split.getWidth();
+            if (width <= 0 || !side.isVisible()) {
+                split.resetToPreferredSizes();
+                return;
+            }
+            boolean right = split.getRightComponent() == side;
+            Component other = right ? split.getLeftComponent() : split.getRightComponent();
+            int available = width - split.getDividerSize();
+            int sideWidth = Math.min(side.getPreferredSize().width, available - other.getMinimumSize().width);
+            sideWidth = Math.max(sideWidth, side.getMinimumSize().width);
+            split.setDividerLocation(right ? available - sideWidth : sideWidth);
         }
     }
 

@@ -34,6 +34,8 @@ import org.geotools.data.simple.SimpleFeatureCollection;
 import org.geotools.data.simple.SimpleFeatureIterator;
 import org.geotools.factory.CommonFactoryFinder;
 import org.geotools.filter.text.cql2.CQL;
+import org.geotools.filter.text.ecql.ECQL;
+import org.geotools.geometry.jts.ReferencedEnvelope;
 import org.hortonmachine.gears.io.geoparquet.HMGeoParquet;
 import org.hortonmachine.gears.io.vectorreader.OmsVectorReader;
 import org.hortonmachine.gears.libs.exceptions.ModelsIllegalargumentException;
@@ -52,14 +54,15 @@ import org.locationtech.jts.geom.Polygon;
  * ogr2ogr -f Parquet grid_crs84.parquet grid_crs84.csv -a_srs OGC:CRS84 -nln grid_crs84 -nlt POLYGON \
  *   -lco SORT_BY_BBOX=YES -lco WRITE_COVERING_BBOX=YES -lco ROW_GROUP_SIZE=10 -lco COMPRESSION=ZSTD
  * </pre>
- * <p>For OGC:CRS84 GDAL writes no crs in the geo metadata, the only case GeoTools 35.2 reads right.</p>
+ * <p>For OGC:CRS84 GDAL writes no crs in the geo metadata.</p>
  *
  * <p>The fixtures in <code>formats/parquet_projected</code> are the same grid in EPSG:32632 (100m squares from
- * 600000/5100000) and need to be refused: <code>grid_32632.parquet</code> carries the full PROJJSON written by GDAL,
- * which GeoTools fails to parse, <code>grid_32632_nobbox.parquet</code> the same PROJJSON without its bbox member,
- * which GeoTools parses but reports as EPSG:4326.</p>
+ * 600000/5100000): <code>grid_32632.parquet</code> carries the full PROJJSON written by GDAL,
+ * <code>grid_32632_nobbox.parquet</code> the same PROJJSON without its bbox member, written by DuckDB.</p>
  *
- * <p>Note that DuckDB downloads its spatial/parquet extensions to ~/.duckdb on first use.</p>
+ * <p>The fixture <code>formats/parquet_partitioned</code> is the grid split in hive partitions written by
+ * DuckDB, each file with its own bbox: <code>year=2023</code> for the rows 0-4, <code>year=2024</code> for 5-9,
+ * <code>month=1</code> for the columns 0-4, <code>month=2</code> for 5-9.</p>
  *
  * @author Andrea Antonello (https://g-ant.eu)
  */
@@ -168,6 +171,58 @@ public class TestGeoParquetReader {
     }
 
     @Test
+    public void testFilters() throws Exception {
+        try (HMGeoParquet parquet = HMGeoParquet.open(fixture().getAbsolutePath())) {
+            // evaluated by DuckDB (id is a keyword in ECQL, quoted)
+            assertEquals(9, parquet.getCount(ECQL.toFilter("\"id\" BETWEEN 10 AND 19 AND NOT (name = 'cell_1_5')")));
+            assertEquals(10, parquet.getCount(ECQL.toFilter("name LIKE 'cell_1_%'")));
+            assertEquals(2, parquet.getCount(ECQL.toFilter("15 > \"id\" AND \"id\" >= 13")));
+            assertEquals(0, parquet.getCount(ECQL.toFilter("name IS NULL")));
+            // a function, evaluated on the features read
+            assertEquals(Set.of("cell_0_0"), names(parquet.read(ECQL.toFilter("strToUpperCase(name) = 'CELL_0_0'"))));
+            // mixed: the attribute part by DuckDB, the function on the features
+            assertEquals(1, parquet.getCount(ECQL.toFilter("\"id\" < 50 AND strToUpperCase(name) = 'CELL_4_9'")));
+        }
+    }
+
+    @Test
+    public void testPartitions() throws Exception {
+        File folder = resource("/formats/parquet_partitioned");
+        try (HMGeoParquet parquet = HMGeoParquet.open(folder.getAbsolutePath())) {
+            assertEquals("parquet_partitioned", parquet.getTypeName());
+            assertEquals(100, parquet.getCount(null));
+            // the keys of the partitions as attributes, the covering bbox left out
+            assertEquals(Long.class, parquet.getSchema().getDescriptor("year").getType().getBinding());
+            assertEquals(Long.class, parquet.getSchema().getDescriptor("month").getType().getBinding());
+            assertNull(parquet.getSchema().getDescriptor("geometry_bbox"));
+            assertEquals(6, parquet.getSchema().getAttributeCount());
+            // the union of the bbox of the files, taken from the float covering bbox when written
+            assertEquals(11.0, parquet.getBounds().getMinX(), 1E-4);
+            assertEquals(46.01, parquet.getBounds().getMaxY(), 1E-4);
+
+            assertEquals(50, parquet.getCount(ECQL.toFilter("year = 2023")));
+            Set<String> names = names(parquet.read(ECQL.toFilter("year = 2024 AND month = 2")));
+            assertEquals(25, names.size());
+            assertTrue(names.contains("cell_9_9"));
+            assertFalse(names.contains("cell_0_0"));
+
+            // the bbox across the partitions
+            Filter bbox = parquet.bboxFilter(new Envelope(11.0015, 11.0035, 46.0015, 46.0025));
+            assertEquals(Set.of("cell_1_1", "cell_1_2", "cell_1_3", "cell_2_1", "cell_2_2", "cell_2_3"),
+                    names(parquet.read(bbox)));
+        }
+
+        // a single partition
+        try (HMGeoParquet parquet = HMGeoParquet.open(folder.getAbsolutePath() + "#year=2023/month=1")) {
+            Set<String> names = names(parquet.read(null));
+            assertEquals(25, names.size());
+            assertTrue(names.contains("cell_0_0"));
+            assertTrue(names.contains("cell_4_4"));
+            assertFalse(names.contains("cell_0_5"));
+        }
+    }
+
+    @Test
     public void testFolderAndTypeName() throws Exception {
         File folder = fixture().getParentFile();
         assertEquals(100, OmsVectorReader.readVector(folder.getAbsolutePath()).size());
@@ -182,15 +237,30 @@ public class TestGeoParquetReader {
     }
 
     @Test
-    public void testProjectedIsRefused() throws Exception {
+    public void testProjected() throws Exception {
+        Set<String> expected = Set.of("cell_1_1", "cell_1_2", "cell_1_3", "cell_2_1", "cell_2_2", "cell_2_3");
+        Envelope utmBox = new Envelope(600150, 600350, 5100150, 5100250);
         for( String name : new String[]{"grid_32632.parquet", "grid_32632_nobbox.parquet"} ) {
             File file = resource("/formats/parquet_projected/" + name);
-            try {
-                OmsVectorReader.readVector(file.getAbsolutePath());
-                fail("A projected GeoParquet should be refused: " + name);
-            } catch (ModelsIllegalargumentException e) {
-                assertTrue(name + ": " + e.getMessage(), e.getMessage().contains("OGC:CRS84"));
+            try (HMGeoParquet parquet = HMGeoParquet.open(file.getAbsolutePath())) {
+                assertEquals(name, "EPSG:32632", HMCrsRegistry.getCodeFromCrs(parquet.getSchema().getCoordinateReferenceSystem()));
+                assertEquals(name, 100, parquet.getCount(null));
+                assertEquals(name, 600000, parquet.getBounds().getMinX(), 1E-6);
+                assertEquals(name, 5101000, parquet.getBounds().getMaxY(), 1E-6);
+                assertEquals(name, expected, names(parquet.read(parquet.bboxFilter(utmBox))));
+
+                // a bbox in lon/lat is transformed to the CRS of the data, and grows by it
+                ReferencedEnvelope llBox = new ReferencedEnvelope(utmBox, parquet.getSchema().getCoordinateReferenceSystem())
+                        .transform(HMCrsRegistry.INSTANCE.getCrs("EPSG:4326"), true);
+                FilterFactory ff = CommonFactoryFinder.getFilterFactory();
+                Set<String> llNames = names(parquet.read(ff.bbox(ff.property("geometry"), llBox)));
+                assertTrue(name + ": " + llNames, llNames.containsAll(expected));
             }
         }
+        // also through the vector reader
+        SimpleFeatureCollection fc = OmsVectorReader.readVector(resource("/formats/parquet_projected/grid_32632.parquet")
+                .getAbsolutePath());
+        assertEquals(100, fc.size());
+        assertEquals(600000, fc.getBounds().getMinX(), 1E-6);
     }
 }

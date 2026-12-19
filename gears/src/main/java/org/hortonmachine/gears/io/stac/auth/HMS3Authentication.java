@@ -171,6 +171,15 @@ public class HMS3Authentication implements IHMStacAuthentication {
     }
 
     /**
+     * The credentials, for the readers that sign their requests themselves, as DuckDB for GeoParquet.
+     *
+     * @return the access key, secret key and optional session token.
+     */
+    public Credentials getCredentials() {
+        return credentials;
+    }
+
+    /**
      * Set the endpoint of an S3 compatible service other than AWS.
      *
      * @param endpoint the endpoint url (e.g. <code>https://eodata.dataspace.copernicus.eu</code>), null or blank
@@ -202,7 +211,7 @@ public class HMS3Authentication implements IHMStacAuthentication {
      * @param href the address.
      * @return the location or null if the address is not an s3 one.
      */
-    private HMS3Location parseLocation( String href ) {
+    public HMS3Location parseLocation( String href ) {
         HMS3Location location = HMS3Location.parse(href);
         if (location != null || endpoint == null || href == null)
             return location;

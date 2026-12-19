@@ -530,6 +530,8 @@ public class DbTiledFeatureLayer extends BasicMercatorTiledImageLayer implements
      */
     private static class GeoParquetSource extends TileSource {
         private final HMGeoParquet parquet;
+        /** The CRS of the data, <code>null</code> if unknown, taken as lon/lat. */
+        private final CoordinateReferenceSystem crs;
         /** The condition of {@link #where}, {@link Filter#INCLUDE} for all. */
         private final Filter whereFilter;
         private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
@@ -538,11 +540,29 @@ public class DbTiledFeatureLayer extends BasicMercatorTiledImageLayer implements
             super(where, style);
             this.parquet = parquet;
             whereFilter = this.where != null ? ECQL.toFilter(this.where) : Filter.INCLUDE;
-            // GeoParquet is read only in lon/lat, see HMGeoParquet
-            extentLL = parquet.getBounds() != null && !parquet.getBounds().isEmpty()
-                    ? new ReferencedEnvelope(parquet.getBounds(), DefaultGeographicCRS.WGS84)
-                    : null;
-            typeLL = parquet.getSchema();
+            crs = parquet.getSchema().getCoordinateReferenceSystem();
+            ReferencedEnvelope bounds = parquet.getBounds();
+            if (bounds == null || bounds.isEmpty()) {
+                // unknown, as for the large remote datasets
+                extentLL = null;
+            } else if (isLL()) {
+                extentLL = new ReferencedEnvelope(bounds, DefaultGeographicCRS.WGS84);
+            } else {
+                extentLL = new ReferencedEnvelope(new HMCrsTransformer(crs, NwwUtilities.GPS_CRS).transformDensified(bounds,
+                        ENVELOPE_DENSIFICATION_POINTS), DefaultGeographicCRS.WGS84);
+            }
+            if (isLL()) {
+                typeLL = parquet.getSchema();
+            } else {
+                SimpleFeatureTypeBuilder builder = new SimpleFeatureTypeBuilder();
+                builder.init(parquet.getSchema());
+                builder.setCRS(NwwUtilities.GPS_CRS);
+                typeLL = builder.buildFeatureType();
+            }
+        }
+
+        private boolean isLL() {
+            return crs == null || HMCrsRegistry.crsEquals(crs, NwwUtilities.GPS_CRS);
         }
 
         @Override
@@ -561,34 +581,41 @@ public class DbTiledFeatureLayer extends BasicMercatorTiledImageLayer implements
             }
         }
 
-        private Filter filter( Envelope envelopeLL ) {
+        private Filter filter( Envelope envelopeLL ) throws Exception {
             if (envelopeLL == null) {
                 return whereFilter;
             }
-            Filter bbox = parquet.bboxFilter(envelopeLL);
+            Envelope envelope = isLL() ? envelopeLL
+                    : new HMCrsTransformer(NwwUtilities.GPS_CRS, crs).transformDensified(envelopeLL, ENVELOPE_DENSIFICATION_POINTS);
+            Filter bbox = parquet.bboxFilter(envelope);
             return whereFilter == Filter.INCLUDE ? bbox : FF.and(bbox, whereFilter);
         }
 
         /**
-         * @return the features read, in memory, up to one over the maximum.
+         * @return the features read, in memory and in lon/lat, up to one over the maximum.
          */
         private SimpleFeatureCollection readList( Envelope envelopeLL, int maxFeatures ) throws Exception {
+            SimpleFeatureCollection fc;
             lock.readLock().lock();
             try {
                 if (closed) {
                     throw new LayerClosedException();
                 }
-                SimpleFeatureCollection fc = parquet.read(filter(envelopeLL), maxFeatures + 1);
+                SimpleFeatureCollection read = parquet.read(filter(envelopeLL), maxFeatures + 1);
                 List<SimpleFeature> features = new ArrayList<>();
-                try (SimpleFeatureIterator iterator = fc.features()) {
+                try (SimpleFeatureIterator iterator = read.features()) {
                     while( iterator.hasNext() ) {
                         features.add(iterator.next());
                     }
                 }
-                return new ListFeatureCollection(parquet.getSchema(), features);
+                fc = new ListFeatureCollection(parquet.getSchema(), features);
             } finally {
                 lock.readLock().unlock();
             }
+            if (!isLL()) {
+                fc = new HMCrsTransformer(crs, NwwUtilities.GPS_CRS).transform(fc);
+            }
+            return fc;
         }
 
         @Override

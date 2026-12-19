@@ -429,11 +429,11 @@ public class NwwLayerLoader {
 
     /**
      * Read GeoParquet features in memory, as for the data small enough to be loaded as the other
-     * vectors.
+     * vectors, reprojected to lon/lat as the viewer draws them.
      *
      * @param parquet the open data, which can be closed after.
-     * @param filter the filter, <code>null</code> for all.
-     * @return the features, with the type of the data also if none matches.
+     * @param filter the filter, in the CRS of the data, <code>null</code> for all.
+     * @return the features in lon/lat, with the type of the data also if none matches.
      * @throws Exception if the data can't be read.
      */
     public static SimpleFeatureCollection readInMemory( HMGeoParquet parquet, Filter filter ) throws Exception {
@@ -443,7 +443,12 @@ public class NwwLayerLoader {
                 features.add(iterator.next());
             }
         }
-        return new ListFeatureCollection(parquet.getSchema(), features);
+        SimpleFeatureCollection readFC = new ListFeatureCollection(parquet.getSchema(), features);
+        CoordinateReferenceSystem crs = parquet.getSchema().getCoordinateReferenceSystem();
+        if (crs != null && !HMCrsRegistry.crsEquals(crs, NwwUtilities.GPS_CRS)) {
+            readFC = new HMCrsTransformer(crs, NwwUtilities.GPS_CRS).transform(readFC);
+        }
+        return readFC;
     }
 
     private DbTiledFeatureLayer createGeoParquetLayer( HMGeoParquet parquet, String name, String where, Style style )
@@ -956,7 +961,8 @@ public class NwwLayerLoader {
             // opened again, since the replaced layer closes its one
             DbTiledFeatureLayer tiled = (DbTiledFeatureLayer) layer;
             Style tiledStyle = style != null ? style : tiled.getStyle();
-            HMGeoParquet parquet = HMGeoParquet.open(tiled.getGeoParquet().getPath());
+            // with the credentials of the remote data
+            HMGeoParquet parquet = tiled.getGeoParquet().reopen();
             DbTiledFeatureLayer replacement = createGeoParquetLayer(parquet, layer.getName(), where, tiledStyle);
             if (source != null) {
                 source.withFilter(where).attachTo(replacement);

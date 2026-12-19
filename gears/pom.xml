@@ -173,9 +173,14 @@
 			<artifactId>gt-geojson</artifactId>
 		</dependency>
 		<dependency>
-			<!-- unsupported module, read-only GeoParquet through DuckDB -->
-			<groupId>org.geotools</groupId>
-			<artifactId>gt-geoparquet</artifactId>
+			<!-- GeoParquet read through DuckDB, see HMGeoParquet -->
+			<groupId>org.duckdb</groupId>
+			<artifactId>duckdb_jdbc</artifactId>
+		</dependency>
+		<dependency>
+			<!-- used directly by STAC, ESPA, OGC processes and GeoParquet -->
+			<groupId>tools.jackson.core</groupId>
+			<artifactId>jackson-databind</artifactId>
 		</dependency>
 		<dependency>
 			<groupId>org.geotools</groupId>

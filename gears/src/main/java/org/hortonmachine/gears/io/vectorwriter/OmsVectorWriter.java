@@ -43,6 +43,7 @@ import org.geotools.geometry.jts.ReferencedEnvelope;
 import org.hortonmachine.dbs.compat.EDb;
 import org.hortonmachine.dbs.geopackage.GeopackageCommonDb;
 import org.hortonmachine.dbs.utils.SqlName;
+import org.hortonmachine.gears.io.geoparquet.HMGeoParquet;
 import org.hortonmachine.gears.io.shapefile.OmsShapefileFeatureWriter;
 import org.hortonmachine.gears.libs.exceptions.ModelsIOException;
 import org.hortonmachine.gears.libs.exceptions.ModelsIllegalargumentException;
@@ -97,7 +98,7 @@ public class OmsVectorWriter extends HMModel {
     // PARAM NAMES START
     public static final String OMSVECTORWRITER_DESCRIPTION = "Vectors features writer to file module.";
     public static final String OMSVECTORWRITER_DOCUMENTATION = "";
-    public static final String OMSVECTORWRITER_KEYWORDS = "IO, Shapefile, Geopackage, GeoJSON, Feature, Vector, Writing";
+    public static final String OMSVECTORWRITER_KEYWORDS = "IO, Shapefile, Geopackage, GeoJSON, GeoParquet, Feature, Vector, Writing";
     public static final String OMSVECTORWRITER_LABEL = FEATUREWRITER;
     public static final String OMSVECTORWRITER_NAME = "vectorwriter";
     public static final int OMSVECTORWRITER_STATUS = 40;
@@ -174,6 +175,11 @@ public class OmsVectorWriter extends HMModel {
 				SpatialDbsImportUtils.importFeatureCollection(db, inVector, table, -1, false, pm);
 				db.updateFeatureTableBounds(table);
 			}
+        } else if (name.toLowerCase().endsWith("." + HMConstants.PARQUET)) {
+            if (vectorFile.exists() && !doOverwrite) {
+                throw new ModelsIOException("Overwriting is disabled. First delete the data.", this);
+            }
+            HMGeoParquet.write(inVector, vectorFile.getAbsolutePath());
         } else if (name.toLowerCase().endsWith("geojson") || name.toLowerCase().endsWith("json")) {
             if (vectorFile.exists() && !doOverwrite) {
                 throw new ModelsIOException("Overwriting is disabled. First delete the data.", this);

@@ -124,7 +124,7 @@ public class OmsVectorReader extends HMModel {
     public static final String OMSVECTORREADER_AUTHORNAMES = "Andrea Antonello";
     public static final String OMSVECTORREADER_AUTHORCONTACTS = "http://www.hydrologis.com";
     public static final String OMSVECTORREADER_P_TYPE_DESCRIPTION = "The vector type to read (Supported is: shp, properties).";
-    public static final String OMSVECTORREADER_FILE_DESCRIPTION = "The vector file to read (shp, gpkg[#table], geojson, properties, GeoParquet file, folder, http(s) or s3 uri[#type]).";
+    public static final String OMSVECTORREADER_FILE_DESCRIPTION = "The vector file to read (shp, gpkg[#table], geojson, properties, GeoParquet file, folder read as one dataset, http(s) or s3 uri, [#partition] of a folder as #year=2023).";
     public static final String OMSVECTORREADER_TABLE_DESCRIPTION = "The table name (where applicable).";
     public static final String OMSVECTORREADER_OUT_VECTOR_DESCRIPTION = "The read feature collection.";
     // PARAM NAMES STOP
