@@ -23,6 +23,7 @@ Converts polygons to a raster: the cells whose center is inside a polygon get a 
 | `pCols` | Integer |  |  | The cols of the region to consider |
 | `pUsePointInPolygon` | Boolean |  | `false` | If true, the slower point in polygon mode is used, for the geometries where the scanline fails. It needs the raster and the constant value. |
 | `inRaster` | raster file |  |  | An optional raster that gives the grid, instead of bounds, rows and columns; without value and field, also the values of the cells. |
+| `pOutputType` | String |  | `double` | The data type of the output raster: double (default), int, short or byte. Values are truncated to the type. The novalue is -9999, but 255 for byte. Allowed values: `double`, `int`, `short`, `byte`. |
 
 **Outputs**
 
