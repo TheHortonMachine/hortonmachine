@@ -140,6 +140,8 @@ import org.geotools.data.simple.SimpleFeatureCollection;
 import org.geotools.data.simple.SimpleFeatureIterator;
 import org.geotools.geometry.jts.JTS;
 import org.geotools.geometry.jts.ReferencedEnvelope;
+import org.geotools.api.filter.Filter;
+import org.hortonmachine.gears.io.geoparquet.HMGeoParquet;
 import org.geotools.referencing.CRS;
 import org.geotools.referencing.crs.DefaultGeographicCRS;
 import org.hortonmachine.gears.io.stac.HMStacAsset;
@@ -2595,61 +2597,56 @@ public class StacBrowser extends JPanel implements IOnCloseListener {
     }
 
     /**
-     * Read a vector asset (the whole file, vector formats can't be read partially) and draw its
-     * geometries over the map.
+     * Read a vector asset and draw its geometries over the map.
+     *
+     * <p>The vector formats are read whole, except GeoParquet, which is read in place where possible and
+     * limited to the query bbox, if one is set: DuckDB then fetches only the row groups it needs.</p>
      */
     private void showVectorOnMap( DownloadRow row ) {
-        if (row.bytes > MAX_MAP_VECTOR_BYTES && !GuiUtilities.showYesNoDialog(this, "The file is " + humanSize(row.bytes)
-                + " and needs to be downloaded completely to be shown. Continue?")) {
+        Envelope bboxLL = bboxCheck.isSelected() ? readBboxFields() : null;
+        GeoParquetHandler parquetHandler = row.asset.getHandler() instanceof GeoParquetHandler h ? h : null;
+        boolean partialRead = parquetHandler != null && bboxLL != null && parquetHandler.getStreamingUrl() != null;
+        if (!partialRead && row.bytes > MAX_MAP_VECTOR_BYTES && !GuiUtilities.showYesNoDialog(this, "The file is "
+                + humanSize(row.bytes) + " and needs to be read completely to be shown. Continue?")) {
             return;
         }
         String name = row.itemRow.name() + " / " + row.asset.getId();
         runTask("Reading " + name + " for the map", () -> {
-            log("Reading " + row.href + " for the map");
-            // all the tables/layers of the asset (e.g. a geopackage), merged into one map layer
-            Map<String, SimpleFeatureCollection> collections = row.asset.getHandler().readAll(SimpleFeatureCollection.class,
-                    monitor);
-            if (collections == null || collections.isEmpty())
-                throw new IllegalArgumentException("the asset could not be read as vector data.");
-            List<Geometry> geometries = new ArrayList<>();
-            List<String> emptyTables = new ArrayList<>();
-            int total = 0;
-            for( Map.Entry<String, SimpleFeatureCollection> entry : collections.entrySet() ) {
-                SimpleFeatureCollection fc = entry.getValue();
-                // empty collections have no schema
-                if (fc == null || fc.getSchema() == null || fc.isEmpty()) {
-                    emptyTables.add(entry.getKey());
-                    log("WARNING: " + name + " / " + entry.getKey() + " contains no features.");
-                    continue;
+            log("Reading " + row.href + " for the map" + (parquetHandler != null && bboxLL != null
+                    ? ", limited to " + bboxString(bboxLL)
+                    : ""));
+            HMGeoParquet parquet = null;
+            Map<String, SimpleFeatureCollection> collections;
+            if (parquetHandler != null) {
+                parquet = parquetHandler.open(monitor);
+                Filter filter = null;
+                if (bboxLL != null) {
+                    // bboxFilter takes the extent in the CRS of the data (none: lon/lat)
+                    CoordinateReferenceSystem dataCrs = parquet.getSchema().getCoordinateReferenceSystem();
+                    ReferencedEnvelope bbox = new ReferencedEnvelope(bboxLL, DefaultGeographicCRS.WGS84);
+                    filter = parquet.bboxFilter(dataCrs != null ? bbox.transform(dataCrs, true) : bbox);
                 }
-                CoordinateReferenceSystem crs = fc.getSchema().getCoordinateReferenceSystem();
-                MathTransform toLonLat = null;
-                if (crs != null && !HMCrsRegistry.crsEquals(crs, DefaultGeographicCRS.WGS84))
-                    toLonLat = CRS.findMathTransform(crs, DefaultGeographicCRS.WGS84, true);
-                int tableTotal = 0;
-                try (SimpleFeatureIterator it = fc.features()) {
-                    while( it.hasNext() ) {
-                        Object geometry = it.next().getDefaultGeometry();
-                        if (!(geometry instanceof Geometry g) || g.isEmpty())
-                            continue;
-                        tableTotal++;
-                        if (geometries.size() < MAX_MAP_FEATURES)
-                            geometries.add(toLonLat != null ? JTS.transform(g, toLonLat) : g);
-                    }
-                }
-                total += tableTotal;
-                log("Read " + tableTotal + " geometries of " + name + " / " + entry.getKey()
-                        + (crs == null ? " (no CRS, assumed lon/lat)" : ""));
+                collections = new LinkedHashMap<>();
+                collections.put(row.asset.getId(), parquet.read(filter));
+            } else {
+                // all the tables/layers of the asset (e.g. a geopackage), merged into one map layer
+                collections = row.asset.getHandler().readAll(SimpleFeatureCollection.class, monitor);
             }
-            String note = total > geometries.size() ? ", only the first " + geometries.size() + " of " + total + " shown" : "";
-            return new Object[]{geometries, total + " geometries" + note, emptyTables};
+            try {
+                return collectMapGeometries(name, collections);
+            } finally {
+                if (parquet != null)
+                    parquet.close();
+            }
         }, result -> {
             @SuppressWarnings("unchecked")
             List<Geometry> geometries = (List<Geometry>) result[0];
             @SuppressWarnings("unchecked")
             List<String> emptyTables = (List<String>) result[2];
             if (geometries.isEmpty()) {
-                GuiUtilities.showWarningMessage(this, "The asset contains no geometries.");
+                GuiUtilities.showWarningMessage(this, parquetHandler != null && bboxLL != null
+                        ? "The asset contains no geometries in the query bbox."
+                        : "The asset contains no geometries.");
                 return;
             }
             if (!emptyTables.isEmpty()) {
@@ -2665,6 +2662,51 @@ public class StacBrowser extends JPanel implements IOnCloseListener {
             log(msg);
             statusLabel.setText(msg);
         });
+    }
+
+    /**
+     * Read the geometries of vector collections in lon/lat, for the map.
+     *
+     * @param name the name of the asset, for the log.
+     * @param collections the collections by table/layer name.
+     * @return the geometries (at most {@link #MAX_MAP_FEATURES}), the description of what was read, the names
+     *          of the empty tables.
+     */
+    private Object[] collectMapGeometries( String name, Map<String, SimpleFeatureCollection> collections ) throws Exception {
+        if (collections == null || collections.isEmpty())
+            throw new IllegalArgumentException("the asset could not be read as vector data.");
+        List<Geometry> geometries = new ArrayList<>();
+        List<String> emptyTables = new ArrayList<>();
+        int total = 0;
+        for( Map.Entry<String, SimpleFeatureCollection> entry : collections.entrySet() ) {
+            SimpleFeatureCollection fc = entry.getValue();
+            // empty collections have no schema
+            if (fc == null || fc.getSchema() == null || fc.isEmpty()) {
+                emptyTables.add(entry.getKey());
+                log("WARNING: " + name + " / " + entry.getKey() + " contains no features.");
+                continue;
+            }
+            CoordinateReferenceSystem crs = fc.getSchema().getCoordinateReferenceSystem();
+            MathTransform toLonLat = null;
+            if (crs != null && !HMCrsRegistry.crsEquals(crs, DefaultGeographicCRS.WGS84))
+                toLonLat = CRS.findMathTransform(crs, DefaultGeographicCRS.WGS84, true);
+            int tableTotal = 0;
+            try (SimpleFeatureIterator it = fc.features()) {
+                while( it.hasNext() ) {
+                    Object geometry = it.next().getDefaultGeometry();
+                    if (!(geometry instanceof Geometry g) || g.isEmpty())
+                        continue;
+                    tableTotal++;
+                    if (geometries.size() < MAX_MAP_FEATURES)
+                        geometries.add(toLonLat != null ? JTS.transform(g, toLonLat) : g);
+                }
+            }
+            total += tableTotal;
+            log("Read " + tableTotal + " geometries of " + name + " / " + entry.getKey()
+                    + (crs == null ? " (no CRS, assumed lon/lat)" : ""));
+        }
+        String note = total > geometries.size() ? ", only the first " + geometries.size() + " of " + total + " shown" : "";
+        return new Object[]{geometries, total + " geometries" + note, emptyTables};
     }
 
     /**
