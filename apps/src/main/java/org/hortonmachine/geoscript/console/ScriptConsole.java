@@ -115,6 +115,7 @@ import org.hortonmachine.geoscript.console.assistant.ConsoleAssistantContext;
 import org.hortonmachine.geoscript.console.assistant.IScriptAssistantHost;
 import org.hortonmachine.geoscript.console.assistant.ScriptAssistantPanel;
 import org.hortonmachine.gui.editor.CodeEditorFactory;
+import org.hortonmachine.gui.editor.ColorLiteralHighlighter;
 import org.hortonmachine.gui.settings.SettingsController;
 import org.hortonmachine.gui.utils.GuiUtilities;
 import org.hortonmachine.gui.utils.ImageCache;
@@ -237,6 +238,7 @@ public class ScriptConsole {
         });
 
         editor = CodeEditorFactory.createEditor(SyntaxConstants.SYNTAX_STYLE_GROOVY);
+        ColorLiteralHighlighter.install(editor);
         output = new ConsoleOutputPane();
         findBar = new FindBar();
 
